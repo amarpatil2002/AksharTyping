@@ -33,6 +33,22 @@ export const LANGUAGES = [
   "urdu",
 ];
 
+export const TYPING_LANGUAGES = Object.freeze({
+  english: Object.freeze({ code: "en", script: "LATIN", direction: "ltr" }),
+  hindi: Object.freeze({ code: "hi", script: "DEVANAGARI", direction: "ltr" }),
+  marathi: Object.freeze({ code: "mr", script: "DEVANAGARI", direction: "ltr" }),
+  bengali: Object.freeze({ code: "bn", script: "BENGALI", direction: "ltr" }),
+  gujarati: Object.freeze({ code: "gu", script: "GUJARATI", direction: "ltr" }),
+  punjabi: Object.freeze({ code: "pa", script: "GURMUKHI", direction: "ltr" }),
+  tamil: Object.freeze({ code: "ta", script: "TAMIL", direction: "ltr" }),
+  telugu: Object.freeze({ code: "te", script: "TELUGU", direction: "ltr" }),
+  kannada: Object.freeze({ code: "kn", script: "KANNADA", direction: "ltr" }),
+  malayalam: Object.freeze({ code: "ml", script: "MALAYALAM", direction: "ltr" }),
+  odia: Object.freeze({ code: "or", script: "ODIA", direction: "ltr" }),
+  assamese: Object.freeze({ code: "as", script: "BENGALI_ASSAMESE", direction: "ltr" }),
+  urdu: Object.freeze({ code: "ur", script: "ARABIC", direction: "rtl" }),
+});
+
 export const POLICY_STATUSES = ["DRAFT", "PUBLISHED", "ARCHIVED"];
 export const VERIFICATION_STATUSES = ["NOT_VERIFIED", "VERIFIED", "REJECTED"];
 export const ATTEMPT_STATUSES = [

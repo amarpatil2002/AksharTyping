@@ -5,8 +5,8 @@ import cookieParser from "cookie-parser";
 
 import adminAuthRoutes from "./modules/admin/admin-auth/adminAuth.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
-import typingExamRoutes from "./modules/typing-exam/routes/adminTyping.routes.js";
-import typingAttemptRoutes from "./modules/typing-exam/routes/userTyping.routes.js";
+import adminTypingExamRoutes from "./modules/akshar-ai-typing-module/routes/admin.routes.js";
+import userTypingExamRoutes from "./modules/akshar-ai-typing-module/routes/user.routes.js";
 
 import errorHandler from "./middleware/errorHandler.js";
 import { apiLimiter } from "./middleware/rateLimiters.js";
@@ -63,11 +63,11 @@ app.use("/api/v1/typing/admin", sessionMiddleware);
 
 //admin routes
 app.use("/api/v1/admin/auth", adminAuthRoutes);
+app.use("/api/v1/typing/admin", adminTypingExamRoutes);
 
 //user routes
 app.use("/api/v1/auth", authRoutes);
-app.use("/api/v1/typing/admin", typingExamRoutes);
-app.use("/api/v1/typing", typingAttemptRoutes);
+app.use("/api/v1/typing", userTypingExamRoutes);
 
 app.use(errorHandler);
 

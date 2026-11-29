@@ -1,0 +1,58 @@
+{
+  "BHC_CLERK_ENGLISH": {
+    "status": "PARTIALLY_VERIFIED",
+    "minimumWpm": 40,
+    "durationSeconds": 600,
+    "officialCalculationAvailable": false,
+    "note": "Official BHC penalty/marks formula is not fully verified in the supplied project."
+  },
+  "BHC_CLERK_MARATHI": {
+    "status": "PARTIALLY_VERIFIED",
+    "minimumWpm": 30,
+    "durationSeconds": 600,
+    "officialCalculationAvailable": false,
+    "note": "Official BHC penalty/marks formula is not fully verified in the supplied project."
+  },
+  "MPSC_GROUP_C_CLERK_TYPIST_ENGLISH": {
+    "status": "PARTIALLY_VERIFIED",
+    "minimumWpm": 40,
+    "durationSeconds": 600,
+    "officialCalculationAvailable": false,
+    "note": "Modeled as a qualification rule; scored formula is not enabled."
+  },
+  "MPSC_GROUP_C_CLERK_TYPIST_MARATHI": {
+    "status": "PARTIALLY_VERIFIED",
+    "minimumWpm": 30,
+    "durationSeconds": 600,
+    "officialCalculationAvailable": false,
+    "note": "Modeled as a qualification rule; scored formula is not enabled."
+  },
+  "RAJASTHAN_HIGH_COURT_LDC_ENGLISH": {
+    "status": "UNVERIFIED",
+    "minimumWpm": null,
+    "durationSeconds": 600,
+    "officialCalculationAvailable": false
+  },
+  "RAJASTHAN_HIGH_COURT_JUNIOR_ASSISTANT_ENGLISH": {
+    "status": "UNVERIFIED",
+    "minimumWpm": null,
+    "durationSeconds": 600,
+    "officialCalculationAvailable": false
+  },
+  "RSSB_LDC_JUNIOR_ASSISTANT_HINDI": {
+    "status": "VERIFIED",
+    "minimumMarks": 9,
+    "durationSeconds": 600,
+    "maximumMarks": 25,
+    "marksPerCorrectWord": 0.0625,
+    "officialCalculationAvailable": true
+  },
+  "RSSB_LDC_JUNIOR_ASSISTANT_ENGLISH": {
+    "status": "VERIFIED",
+    "minimumMarks": 9,
+    "durationSeconds": 600,
+    "maximumMarks": 25,
+    "marksPerCorrectWord": 0.05,
+    "officialCalculationAvailable": true
+  }
+}

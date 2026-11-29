@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
+    "test": "node --test test/typing-results.test.js",
     "seed:typing-exams": "node src/scripts/seedTypingExams.js"
   },
   "dependencies": {
