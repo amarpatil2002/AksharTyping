@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TYPING_LANGUAGES } from "../../../constant/typing.constants.js";
-import { hasExamEngine, getPolicy } from "../engines/examCalculation.engine.js";
+import { hasExamEngine } from "../engines/examCalculation.engine.js";
 
 const objectId = z
   .string()

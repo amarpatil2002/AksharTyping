@@ -110,6 +110,9 @@ function calculateMpscResult({ engineId, coreResult }) {
 
   return {
     marks: null,
+    maximumMarks: null,
+    percentage: null,
+    passed,
     status: passed ? "PASS" : "FAIL",
   };
 }

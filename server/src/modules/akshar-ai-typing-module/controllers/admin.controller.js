@@ -2,66 +2,174 @@ import TypingExam from "../models/TypingExam.js";
 import TypingPassage from "../models/TypingPassage.js";
 import { fail, ok } from "../utils/http.js";
 
+/**
+ * Create a new typing exam.
+ */
 export async function createExam(req, res) {
   const exam = await TypingExam.create(req.validatedBody);
+
   return ok(res, exam, 201);
 }
+
+/**
+ * List all typing exams.
+ */
 export async function listExams(_req, res) {
-  const exams = await TypingExam.find().sort({ createdAt: -1 }).lean();
+  const exams = await TypingExam.find({})
+    .sort({ createdAt: -1, _id: -1 })
+    .lean();
+
   return ok(res, exams);
 }
+
+/**
+ * Get a typing exam by ID.
+ */
 export async function getExam(req, res) {
-  const exam = await TypingExam.findById(req.validatedParams.examId).lean();
-  if (!exam) return fail(res, 404, "Exam not found");
+  const { examId } = req.validatedParams;
+
+  const exam = await TypingExam.findById(examId).lean();
+
+  if (!exam) {
+    return fail(res, 404, "Exam not found");
+  }
+
   return ok(res, exam);
 }
+
+/**
+ * Update a typing exam.
+ */
 export async function updateExam(req, res) {
+  const { examId } = req.validatedParams;
+
   const exam = await TypingExam.findByIdAndUpdate(
-    req.validatedParams.examId,
-    { $set: req.validatedBody },
-    { new: true, runValidators: true, context: "query" },
+    examId,
+    {
+      $set: req.validatedBody,
+    },
+    {
+      new: true,
+      runValidators: true,
+      context: "query",
+    },
   ).lean();
-  if (!exam) return fail(res, 404, "Exam not found");
+
+  if (!exam) {
+    return fail(res, 404, "Exam not found");
+  }
+
   return ok(res, exam);
 }
+
+/**
+ * Update exam status.
+ */
 export async function setExamStatus(req, res) {
+  const { examId } = req.validatedParams;
+
   const exam = await TypingExam.findByIdAndUpdate(
-    req.validatedParams.examId,
-    { $set: req.validatedBody },
-    { new: true, runValidators: true, context: "query" },
+    examId,
+    {
+      $set: req.validatedBody,
+    },
+    {
+      new: true,
+      runValidators: true,
+      context: "query",
+    },
   ).lean();
-  if (!exam) return fail(res, 404, "Exam not found");
+
+  if (!exam) {
+    return fail(res, 404, "Exam not found");
+  }
+
   return ok(res, exam);
 }
+
+/**
+ * Delete an exam and all passages belonging to it.
+ */
 export async function deleteExam(req, res) {
-  const exam = await TypingExam.findByIdAndDelete(req.validatedParams.examId);
-  if (!exam) return fail(res, 404, "Exam not found");
-  await TypingPassage.deleteMany({ examId: exam._id });
-  return ok(res, { deleted: true });
+  const { examId } = req.validatedParams;
+
+  const exam = await TypingExam.findByIdAndDelete(examId);
+
+  if (!exam) {
+    return fail(res, 404, "Exam not found");
+  }
+
+  await TypingPassage.deleteMany({
+    examId: exam._id,
+  });
+
+  return ok(res, {
+    deleted: true,
+    examId: exam._id,
+  });
 }
+
+/**
+ * Create a typing passage.
+ *
+ * The passage language must match the exam language.
+ */
 export async function createPassage(req, res) {
   const body = req.validatedBody;
-  const exam = await TypingExam.findById(body.examId).select("language").lean();
-  if (!exam) return fail(res, 404, "Exam not found");
-  if (exam.language !== body.language)
+
+  const exam = await TypingExam.findById(body.examId)
+    .select("_id language status")
+    .lean();
+
+  if (!exam) {
+    return fail(res, 404, "Exam not found");
+  }
+
+  if (exam.language !== body.language) {
     return fail(res, 422, "Passage language must match exam language");
+  }
+
   const passage = await TypingPassage.create(body);
+
   return ok(res, passage, 201);
 }
+
+/**
+ * List typing passages.
+ */
 export async function listPassages(req, res) {
   const { examId } = req.validatedQuery;
+
   const query = examId ? { examId } : {};
+
   const passages = await TypingPassage.find(query)
-    .sort({ createdAt: -1 })
+    .sort({ createdAt: -1, _id: -1 })
     .lean();
+
   return ok(res, passages);
 }
+
+/**
+ * Update passage status.
+ */
 export async function setPassageStatus(req, res) {
+  const { passageId } = req.validatedParams;
+
   const passage = await TypingPassage.findByIdAndUpdate(
-    req.validatedParams.passageId,
-    { $set: req.validatedBody },
-    { new: true, runValidators: true, context: "query" },
+    passageId,
+    {
+      $set: req.validatedBody,
+    },
+    {
+      new: true,
+      runValidators: true,
+      context: "query",
+    },
   ).lean();
-  if (!passage) return fail(res, 404, "Passage not found");
+
+  if (!passage) {
+    return fail(res, 404, "Passage not found");
+  }
+
   return ok(res, passage);
 }

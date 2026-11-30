@@ -2,9 +2,7 @@
 
 import { TYPING_EXAM_IDS } from "../../config/examIds.js";
 
-const RSSB_LDC_ENGINE_VERSION = "1.0.0";
-
-const RSSB_LDC_EXAMS = Object.freeze({
+const RSSB_LDC_ENGINES = Object.freeze({
   [TYPING_EXAM_IDS.RSSB_LDC_JUNIOR_ASSISTANT_HINDI]: {
     authority: "RSSB",
     exam: "Clerk Grade-II / Junior Assistant",
@@ -12,8 +10,6 @@ const RSSB_LDC_EXAMS = Object.freeze({
 
     language: "hindi",
     examType: "WORD",
-
-    status: "VERIFIED",
 
     phase: "PHASE_II",
     section: "HINDI_SPEED",
@@ -24,12 +20,6 @@ const RSSB_LDC_EXAMS = Object.freeze({
       maximum: 25,
       minimum: 9,
       marksPerCorrectWord: 0.0625,
-    },
-
-    formula: {
-      version: "1.0.0",
-      officialEnabled: true,
-      marks: "min(correctWords * 0.0625, 25)",
     },
 
     officialSource: {
@@ -45,8 +35,6 @@ const RSSB_LDC_EXAMS = Object.freeze({
     language: "english",
     examType: "WORD",
 
-    status: "VERIFIED",
-
     phase: "PHASE_II",
     section: "ENGLISH_SPEED",
 
@@ -58,23 +46,17 @@ const RSSB_LDC_EXAMS = Object.freeze({
       marksPerCorrectWord: 0.05,
     },
 
-    formula: {
-      version: "1.0.0",
-      officialEnabled: true,
-      marks: "min(correctWords * 0.05, 25)",
-    },
-
     officialSource: {
       url: "https://rssb.rajasthan.gov.in/",
     },
   },
 });
 
-function getRssbLdcPolicy(engineId) {
-  const exam = RSSB_LDC_EXAMS[engineId];
+function getRssbLdcEngine(engineId) {
+  const exam = RSSB_LDC_ENGINES[engineId];
 
   if (!exam) {
-    throw new Error(`RSSB LDC exam not found: ${engineId}`);
+    throw new Error(`RSSB LDC engine not found: ${engineId}`);
   }
 
   return exam;
@@ -85,7 +67,7 @@ function calculateRssbLdcResult({ engineId, coreResult, elapsedSeconds }) {
     throw new Error("coreResult is required");
   }
 
-  const exam = getRssbLdcPolicy(engineId);
+  const exam = getRssbLdcEngine(engineId);
 
   const correctWords = Math.max(0, Number(coreResult.correctWords) || 0);
 
@@ -106,31 +88,19 @@ function calculateRssbLdcResult({ engineId, coreResult, elapsedSeconds }) {
     marks,
     maximumMarks,
     percentage,
-
-    correctWords,
     minimumMarks,
-
     passed,
     status: passed ? "PASS" : "FAIL",
-
-    elapsedSeconds: Number(elapsedSeconds) || 0,
-
-    officialCalculationAvailable: exam.formula.officialEnabled,
-
-    officialCalculationReason: exam.formula.officialEnabled
-      ? null
-      : "Official calculation is not enabled.",
   };
 }
 
-function hasRssbLdcExam(engineId) {
-  return Boolean(RSSB_LDC_EXAMS[engineId]);
+function hasRssbLdcEngine(engineId) {
+  return Boolean(RSSB_LDC_ENGINES[engineId]);
 }
 
 export {
-  RSSB_LDC_ENGINE_VERSION,
-  RSSB_LDC_EXAMS,
-  getRssbLdcPolicy,
+  RSSB_LDC_ENGINES,
+  getRssbLdcEngine,
   calculateRssbLdcResult,
-  hasRssbLdcExam,
+  hasRssbLdcEngine,
 };
