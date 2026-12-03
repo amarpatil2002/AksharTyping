@@ -1,5 +1,7 @@
 import TypingExam from "../models/TypingExam.js";
 import TypingPassage from "../models/TypingPassage.js";
+import ExamSpecification from "../models/ExamSpecification.js";
+import mongoose from "mongoose";
 import { fail, ok } from "../utils/http.js";
 
 /**
@@ -172,4 +174,271 @@ export async function setPassageStatus(req, res) {
   }
 
   return ok(res, passage);
+}
+
+/**
+ * Create specification
+ *
+ * POST /api/v1/admin/exam-specifications
+ */
+export async function createExamSpecification(req, res, next) {
+  try {
+    const { examId } = req.body;
+
+    if (!examId) {
+      return res.status(400).json({
+        success: false,
+        message: "examId is required",
+      });
+    }
+
+    if (!mongoose.isValidObjectId(examId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid examId",
+      });
+    }
+
+    const existing = await ExamSpecification.findOne({
+      examId,
+    });
+
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message: "Exam specification already exists",
+      });
+    }
+
+    const specification = await ExamSpecification.create({
+      ...req.body,
+      examId,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Exam specification created successfully",
+      data: specification,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Get all specifications
+ *
+ * GET /api/v1/admin/exam-specifications
+ */
+export async function getExamSpecifications(req, res, next) {
+  try {
+    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+
+    const limit = Math.min(
+      Math.max(Number.parseInt(req.query.limit, 10) || 10, 1),
+      100,
+    );
+
+    const skip = (page - 1) * limit;
+
+    const [result] = await ExamSpecification.aggregate([
+      {
+        $lookup: {
+          from: "typingexams",
+          localField: "examId",
+          foreignField: "_id",
+          as: "exam",
+        },
+      },
+
+      {
+        $unwind: {
+          path: "$exam",
+          preserveNullAndEmptyArrays: false,
+        },
+      },
+
+      {
+        $sort: {
+          createdAt: -1,
+        },
+      },
+
+      {
+        $facet: {
+          data: [{ $skip: skip }, { $limit: limit }],
+
+          metadata: [
+            {
+              $count: "total",
+            },
+          ],
+        },
+      },
+    ]);
+
+    const total = result.metadata[0]?.total || 0;
+
+    return res.status(200).json({
+      success: true,
+      data: result.data,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        hasNextPage: page < Math.ceil(total / limit),
+        hasPreviousPage: page > 1,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Get specification by examId
+ *
+ * GET /api/v1/admin/exam-specifications/:examId
+ */
+export async function getExamSpecification(req, res, next) {
+  try {
+    const { examId } = req.params;
+
+    if (!mongoose.isValidObjectId(examId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid examId",
+      });
+    }
+
+    const specification = await ExamSpecification.aggregate([
+      {
+        $match: {
+          examId: new mongoose.Types.ObjectId(examId),
+        },
+      },
+
+      {
+        $lookup: {
+          from: "typingexams",
+          localField: "examId",
+          foreignField: "_id",
+          as: "exam",
+        },
+      },
+
+      {
+        $unwind: {
+          path: "$exam",
+          preserveNullAndEmptyArrays: false,
+        },
+      },
+
+      {
+        $limit: 1,
+      },
+    ]);
+
+    if (!specification.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Exam specification not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: specification[0],
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Update specification by examId
+ *
+ * PATCH /api/v1/admin/exam-specifications/:examId
+ */
+export async function updateExamSpecification(req, res, next) {
+  try {
+    const { examId } = req.params;
+
+    if (!mongoose.isValidObjectId(examId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid examId",
+      });
+    }
+
+    const updateData = {
+      ...req.body,
+    };
+
+    // examId is the relationship key and must not be changed.
+    delete updateData.examId;
+
+    const specification = await ExamSpecification.findOneAndUpdate(
+      { examId },
+      {
+        $set: updateData,
+      },
+      {
+        new: true,
+        runValidators: true,
+      },
+    ).lean();
+
+    if (!specification) {
+      return res.status(404).json({
+        success: false,
+        message: "Exam specification not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Exam specification updated successfully",
+      data: specification,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Delete specification by examId
+ *
+ * DELETE /api/v1/admin/exam-specifications/:examId
+ */
+export async function deleteExamSpecification(req, res, next) {
+  try {
+    const { examId } = req.params;
+
+    if (!mongoose.isValidObjectId(examId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid examId",
+      });
+    }
+
+    const specification = await ExamSpecification.findOneAndDelete({
+      examId,
+    });
+
+    if (!specification) {
+      return res.status(404).json({
+        success: false,
+        message: "Exam specification not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Exam specification deleted successfully",
+    });
+  } catch (error) {
+    next(error);
+  }
 }

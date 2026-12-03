@@ -1,9 +1,5 @@
 import { z } from "zod";
 import { TYPING_LANGUAGES } from "../../../constant/typing.constants.js";
-import {
-  getExamConfig,
-  hasExamEngine,
-} from "../engines/examCalculation.engine.js";
 
 const objectId = z
   .string()
@@ -38,6 +34,10 @@ const examFields = {
 
   authority: z.string().trim().min(1).max(100),
 
+  scope: z.enum(["CENTRAL", "STATE"]),
+
+  state: z.string().trim().min(1).max(100),
+
   post: z.string().trim().min(1).max(150),
 
   language: languageSchema,
@@ -46,51 +46,10 @@ const examFields = {
 
   durationSeconds: z.coerce.number().int().min(1).max(7200),
 
-  engineId: z.string().trim().min(1).max(200),
-
   status: examStatus.optional(),
 };
 
-function validateExamConfiguration(body, ctx) {
-  if (!body.engineId) {
-    return;
-  }
-
-  if (!hasExamEngine(body.engineId)) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["engineId"],
-      message: "Unknown exam engine",
-    });
-
-    return;
-  }
-
-  const examConfig = getExamConfig(body.engineId);
-
-  const checks = [
-    ["language", examConfig.language],
-    ["examType", examConfig.examType],
-    ["durationSeconds", examConfig.durationSeconds],
-  ];
-
-  for (const [field, expected] of checks) {
-    if (body[field] !== undefined && body[field] !== expected) {
-      ctx.addIssue({
-        code: "custom",
-        path: [field],
-        message: `${field} must match the selected exam engine (${expected})`,
-      });
-    }
-  }
-}
-
-const createExamBody = z
-  .object(examFields)
-  .strict()
-  .superRefine((body, ctx) => {
-    validateExamConfiguration(body, ctx);
-  });
+const createExamBody = z.object(examFields).strict();
 
 const updateExamBody = z
   .object(
@@ -102,35 +61,7 @@ const updateExamBody = z
   .refine(
     (body) => Object.keys(body).length > 0,
     "At least one field is required",
-  )
-  .superRefine((body, ctx) => {
-    const configurationFields = [
-      "engineId",
-      "language",
-      "examType",
-      "durationSeconds",
-    ];
-
-    const changingConfiguration = configurationFields.some(
-      (field) => body[field] !== undefined,
-    );
-
-    if (
-      changingConfiguration &&
-      configurationFields.some((field) => body[field] === undefined)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["engineId"],
-        message:
-          "When changing the exam engine, provide all engine-bound fields",
-      });
-
-      return;
-    }
-
-    validateExamConfiguration(body, ctx);
-  });
+  );
 
 const createPassageBody = z
   .object({
@@ -141,6 +72,12 @@ const createPassageBody = z
     language: languageSchema,
 
     text: z.string().trim().min(20).max(30000),
+
+    source: z.enum(["SYSTEM", "USER"]).optional().default("SYSTEM"),
+
+    ownerId: objectId.optional().nullable(),
+
+    guestAccess: z.boolean().optional().default(false),
 
     status: passageStatus.optional(),
   })
@@ -178,6 +115,154 @@ const setPassageStatusBody = z
   })
   .strict();
 
+const objectIdSchema = z
+  .string()
+  .regex(/^[0-9a-fA-F]{24}$/, "Invalid MongoDB ObjectId");
+
+const quickFactsSchema = z
+  .object({
+    officialName: z.string().trim().max(500).optional(),
+
+    interface: z.string().trim().max(200).optional(),
+
+    nature: z.string().trim().max(100).optional(),
+
+    errorPrecision: z.number().min(0).max(10).optional(),
+  })
+  .strict();
+
+const speedRequirementSchema = z
+  .object({
+    post: z.string().trim().max(200).optional(),
+
+    language: z.string().trim().max(50).optional(),
+
+    testType: z.string().trim().max(100).optional(),
+
+    speed: z
+      .object({
+        value: z.number().nonnegative(),
+        unit: z.string().trim().max(50),
+      })
+      .strict()
+      .optional(),
+
+    durationSeconds: z.number().int().positive().optional(),
+
+    passage: z
+      .object({
+        value: z.union([z.number().nonnegative(), z.string().trim().max(100)]),
+        unit: z.string().trim().max(50),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const interfaceRuleSchema = z
+  .object({
+    feature: z.string().trim().min(1).max(200),
+
+    status: z.string().trim().min(1).max(100),
+
+    description: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+
+const mistakeSchema = z
+  .object({
+    code: z.string().trim().min(1).max(100),
+
+    label: z.string().trim().min(1).max(500),
+
+    deduction: z.number().nonnegative().optional(),
+  })
+  .strict();
+
+const errorCountingSchema = z
+  .object({
+    fullMistakes: z.array(mistakeSchema).optional(),
+
+    halfMistakes: z.array(mistakeSchema).optional(),
+
+    formula: z.record(z.string(), z.string()).optional(),
+
+    decimalPlaces: z.number().int().min(0).max(10).optional(),
+
+    notes: z.array(z.string().trim().min(1).max(1000)).optional(),
+  })
+  .strict();
+
+const categoryLimitSchema = z
+  .object({
+    categories: z.array(z.string().trim().min(1).max(50)).min(1),
+
+    maximumErrorPercentage: z.number().min(0).max(100),
+  })
+  .strict();
+
+const skillTestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(200),
+
+    type: z.string().trim().min(1).max(100),
+
+    durationSeconds: z.number().int().positive().optional(),
+
+    requirements: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+
+const officialSourceSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+
+    url: z.string().url().max(2000),
+
+    type: z.string().trim().max(50).optional(),
+  })
+  .strict();
+
+const faqSchema = z
+  .object({
+    question: z.string().trim().min(1).max(500),
+
+    answer: z.string().trim().min(1).max(3000),
+  })
+  .strict();
+
+const examSpecificationFieldsSchema = z
+  .object({
+    quickFacts: quickFactsSchema.optional(),
+
+    speedRequirements: z.array(speedRequirementSchema).optional(),
+
+    interfaceRules: z.array(interfaceRuleSchema).optional(),
+
+    errorCounting: errorCountingSchema.optional(),
+
+    categoryLimits: z.array(categoryLimitSchema).optional(),
+
+    skillTests: z.array(skillTestSchema).optional(),
+
+    officialSources: z.array(officialSourceSchema).optional(),
+
+    faq: z.array(faqSchema).optional(),
+
+    instructions: z.array(z.string().trim().min(1).max(1000)).optional(),
+
+    status: z.enum(["DRAFT", "PUBLISHED"]).optional(),
+  })
+  .strict();
+
+const createExamSpecificationSchema = z
+  .object({
+    examId: objectIdSchema,
+  })
+  .merge(examSpecificationFieldsSchema);
+
+const updateExamSpecificationSchema = examSpecificationFieldsSchema;
+
 export {
   createExamBody,
   updateExamBody,
@@ -188,4 +273,6 @@ export {
   passageListQuery,
   setExamStatusBody,
   setPassageStatusBody,
+  createExamSpecificationSchema,
+  updateExamSpecificationSchema,
 };

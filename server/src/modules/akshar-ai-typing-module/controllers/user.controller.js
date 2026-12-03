@@ -4,6 +4,8 @@ import TypingExam from "../models/TypingExam.js";
 import TypingPassage from "../models/TypingPassage.js";
 import TypingAttempt from "../models/TypingAttempt.js";
 import TypingResult from "../models/TypingResult.js";
+import ExamSpecification from "../models/ExamSpecification.js";
+import mongoose from "mongoose";
 
 import {
   calculateCoreResultByType,
@@ -45,6 +47,137 @@ export async function listActiveExams(_req, res) {
     .sort({ name: 1 });
 
   return ok(res, exams);
+}
+
+/**
+ * Get all specifications
+ *
+ * GET /api/v1/admin/exam-specifications
+ */
+export async function getExamSpecifications(req, res, next) {
+  try {
+    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+
+    const limit = Math.min(
+      Math.max(Number.parseInt(req.query.limit, 10) || 10, 1),
+      100,
+    );
+
+    const skip = (page - 1) * limit;
+
+    const [result] = await ExamSpecification.aggregate([
+      {
+        $lookup: {
+          from: "typingexams",
+          localField: "examId",
+          foreignField: "_id",
+          as: "exam",
+        },
+      },
+
+      {
+        $unwind: {
+          path: "$exam",
+          preserveNullAndEmptyArrays: false,
+        },
+      },
+
+      {
+        $sort: {
+          createdAt: -1,
+        },
+      },
+
+      {
+        $facet: {
+          data: [{ $skip: skip }, { $limit: limit }],
+
+          metadata: [
+            {
+              $count: "total",
+            },
+          ],
+        },
+      },
+    ]);
+
+    const total = result.metadata[0]?.total || 0;
+
+    return res.status(200).json({
+      success: true,
+      data: result.data,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        hasNextPage: page < Math.ceil(total / limit),
+        hasPreviousPage: page > 1,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * Get specification by examId
+ *
+ * GET /api/v1/admin/exam-specifications/:examId
+ */
+export async function getExamSpecification(req, res, next) {
+  try {
+    const { examId } = req.params;
+
+    if (!mongoose.isValidObjectId(examId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid examId",
+      });
+    }
+
+    const specification = await ExamSpecification.aggregate([
+      {
+        $match: {
+          examId: new mongoose.Types.ObjectId(examId),
+        },
+      },
+
+      {
+        $lookup: {
+          from: "typingexams",
+          localField: "examId",
+          foreignField: "_id",
+          as: "exam",
+        },
+      },
+
+      {
+        $unwind: {
+          path: "$exam",
+          preserveNullAndEmptyArrays: false,
+        },
+      },
+
+      {
+        $limit: 1,
+      },
+    ]);
+
+    if (!specification.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Exam specification not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: specification[0],
+    });
+  } catch (error) {
+    next(error);
+  }
 }
 
 /**
@@ -102,24 +235,10 @@ export async function startAttempt(req, res) {
 
   /**
    * -------------------------------------------------------
-   * Validate engine configuration
-   * -------------------------------------------------------
-   */
-  const engineId =
-    typeof exam.engineId === "string" ? exam.engineId.trim() : "";
-
-  if (!engineId) {
-    return fail(res, 500, "Exam engine is not configured correctly.");
-  }
-
-  /**
-   * -------------------------------------------------------
    * Validate duration
    * -------------------------------------------------------
    *
    * Duration belongs to the exam configuration.
-   * It should not be retrieved from a policy in the
-   * controller.
    */
   const durationSeconds = Number(exam.durationSeconds);
 
@@ -153,6 +272,26 @@ export async function startAttempt(req, res) {
 
   /**
    * -------------------------------------------------------
+   * Validate demo access
+   * -------------------------------------------------------
+   *
+   * The demo route sets:
+   *
+   *   req.isDemo = true
+   *
+   * Therefore a guest can only start passages where:
+   *
+   *   guestAccess === true
+   *
+   * Authenticated practice requests do not require
+   * guestAccess.
+   */
+  if (req.isDemo === true && passage.guestAccess !== true) {
+    return fail(res, 403, "This passage is not available for demo.");
+  }
+
+  /**
+   * -------------------------------------------------------
    * Create attempt
    * -------------------------------------------------------
    */
@@ -164,8 +303,6 @@ export async function startAttempt(req, res) {
     examId: exam._id,
 
     passageId: passage._id,
-
-    engineId,
 
     originalText: passage.text,
 
@@ -180,8 +317,6 @@ export async function startAttempt(req, res) {
       examId: exam.id,
 
       passageId: passage.id,
-
-      engineId: attempt.engineId,
 
       durationSeconds,
 
@@ -358,14 +493,16 @@ export async function submitAttempt(req, res) {
 
   /**
    * -------------------------------------------------------
-   * Validate engine ID
+   * Validate exam code
    * -------------------------------------------------------
+   *
+   * The exam code is the stable identifier used by
+   * the calculation engine.
    */
-  const engineId =
-    typeof attempt.engineId === "string" ? attempt.engineId.trim() : "";
+  const examCode = typeof exam.code === "string" ? exam.code.trim() : "";
 
-  if (!engineId) {
-    return fail(res, 500, "Attempt engine is not configured correctly.");
+  if (!examCode) {
+    return fail(res, 500, "Exam code is not configured correctly.");
   }
 
   /**
@@ -422,30 +559,45 @@ export async function submitAttempt(req, res) {
    *
    * 1. Exam duration is finished
    * OR
-   * 2. At least 75% of the passage words
-   *    have been typed.
+   * 2. At least 2/3 of the passage has been typed.
    *
-   * This checks TYPED words, not CORRECT words.
+   * WORD / HYBRID      -> words
+   * CHARACTER          -> characters
+   *
+   * This checks TYPED content, not CORRECT content.
    */
-  const expectedWords = String(attempt.originalText || "")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
+  let requiredUnits = 0;
+  let typedUnits = 0;
 
-  const typedWords = String(finalTypedText || "")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
+  if (exam.examType === "WORD" || exam.examType === "HYBRID") {
+    requiredUnits = String(attempt.originalText || "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
 
-  const minimumTypedWords = Math.ceil(expectedWords * 0.75);
+    typedUnits = String(finalTypedText || "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
+  }
+
+  if (exam.examType === "CHARACTER") {
+    requiredUnits = String(attempt.originalText || "").length;
+
+    typedUnits = String(finalTypedText || "").length;
+  }
+
+  const minimumTypedUnits = Math.ceil((requiredUnits * 2) / 3);
 
   const examFinished = elapsed >= durationSeconds;
 
-  if (!examFinished && typedWords < minimumTypedWords) {
+  if (!examFinished && typedUnits < minimumTypedUnits) {
+    const unit = exam.examType === "CHARACTER" ? "characters" : "words";
+
     return fail(
       res,
       400,
-      `You must type at least ${minimumTypedWords} words before submitting.`,
+      `You must type at least ${minimumTypedUnits} ${unit} before submitting.`,
     );
   }
 
@@ -472,7 +624,7 @@ export async function submitAttempt(req, res) {
    * - official negative marking
    */
   const core = calculateCoreResultByType({
-    engineId,
+    engineId: examCode,
 
     examType: exam.examType,
 
@@ -490,12 +642,12 @@ export async function submitAttempt(req, res) {
    * CALCULATE EXAM-SPECIFIC RESULT
    * -------------------------------------------------------
    *
-   * The engine identified by engineId
+   * The engine identified by examCode
    * decides the official/application-specific
    * calculation.
    */
   const official = calculateExamResult({
-    engineId,
+    engineId: examCode,
 
     coreResult: core,
 
@@ -541,7 +693,7 @@ export async function submitAttempt(req, res) {
 
       passageId: attempt.passageId,
 
-      engineId,
+      examCode,
 
       examType: exam.examType,
 
@@ -694,6 +846,65 @@ export async function getAttempt(req, res) {
   }
 
   return ok(res, attempt);
+}
+
+export async function cleanupDemoAttempt(req, res, next) {
+  try {
+    const { attemptId } = req.validatedParams;
+
+    /**
+     * -------------------------------------------------------
+     * Find demo attempt
+     * -------------------------------------------------------
+     *
+     * Demo attempts have userId === null.
+     */
+    const attempt = await TypingAttempt.findOne({
+      _id: attemptId,
+      userId: null,
+    });
+
+    if (!attempt) {
+      return ok(res, {
+        deleted: true,
+      });
+    }
+
+    /**
+     * -------------------------------------------------------
+     * Verify passage is a demo passage
+     * -------------------------------------------------------
+     */
+    const passage = await TypingPassage.findById(attempt.passageId);
+
+    if (!passage || passage.guestAccess !== true) {
+      return fail(res, 403, "This is not a demo attempt.");
+    }
+
+    /**
+     * -------------------------------------------------------
+     * Delete demo result
+     * -------------------------------------------------------
+     */
+    await TypingResult.deleteOne({
+      attemptId: attempt._id,
+    });
+
+    /**
+     * -------------------------------------------------------
+     * Delete demo attempt
+     * -------------------------------------------------------
+     */
+    await TypingAttempt.deleteOne({
+      _id: attempt._id,
+    });
+
+    return ok(res, {
+      deleted: true,
+    });
+  } catch (error) {
+    next(error);
+  }
 }
 
 /**

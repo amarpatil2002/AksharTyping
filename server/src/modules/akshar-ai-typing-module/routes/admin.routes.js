@@ -12,6 +12,8 @@ import {
   passageListQuery,
   setExamStatusBody,
   setPassageStatusBody,
+  updateExamSpecificationSchema,
+  createExamSpecificationSchema,
 } from "../validators/admin.validation.js";
 
 const router = Router();
@@ -67,6 +69,24 @@ router.patch(
   validateRequest(passageIdParams, "params"),
   validateRequest(setPassageStatusBody),
   handle(controller.setPassageStatus),
+);
+
+router.post(
+  "/examSpecifications",
+  validateRequest(createExamSpecificationSchema),
+  handle(controller.createExamSpecification),
+);
+
+router.get("/examSpecifications", controller.getExamSpecifications);
+router.get("/examSpecifications/:examId", controller.getExamSpecification);
+router.patch(
+  "/examSpecifications/:examId",
+  validateRequest(updateExamSpecificationSchema),
+  handle(controller.updateExamSpecification),
+);
+router.delete(
+  "/examSpecifications/:examId",
+  handle(controller.deleteExamSpecification),
 );
 
 export default router;

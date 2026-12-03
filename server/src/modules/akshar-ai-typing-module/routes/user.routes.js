@@ -17,16 +17,46 @@ const handle = (controllerAction) => (req, res, next) =>
 router.use(verifyToken, requireRole("user"));
 
 router.get("/exams", handle(controller.listActiveExams));
+
+router.get(
+  "/exams/exam-specifications",
+  handle(controller.getExamSpecifications),
+);
+
+router.get(
+  "/exams/exam-specifications/:examId",
+  handle(controller.getExamSpecification),
+);
+
 router.get(
   "/passages",
   validateRequest(passageListQuery, "query"),
   handle(controller.listActivePassages),
 );
+
 router.post(
   "/attempts/start",
   validateRequest(startAttemptBody),
   handle(controller.startAttempt),
 );
+
+// Demo route
+router.post(
+  "/demo/start",
+  validateRequest(startAttemptBody),
+  (req, res, next) => {
+    req.isDemo = true;
+    next();
+  },
+  handle(controller.startAttempt),
+);
+
+router.delete(
+  "/demo/:attemptId/cleanup",
+  validateRequest(attemptIdParams, "params"),
+  handle(controller.cleanupDemoAttempt),
+);
+
 router.get(
   "/attempts/:attemptId",
   validateRequest(attemptIdParams, "params"),

@@ -565,12 +565,6 @@ const typingResultSchema = new Schema(
      *   MPSC_GROUP_C_CLERK_TYPIST_ENGLISH
      *   RSSB_LDC_JUNIOR_ASSISTANT_HINDI
      */
-    engineId: {
-      type: String,
-      required: true,
-      trim: true,
-      index: true,
-    },
 
     /**
      * -------------------------------------------------------
@@ -785,7 +779,7 @@ typingResultSchema.index({
  */
 typingResultSchema.index({
   userId: 1,
-  engineId: 1,
+
   createdAt: -1,
 });
 
@@ -804,7 +798,7 @@ typingResultSchema.index({
  */
 typingResultSchema.index({
   examId: 1,
-  engineId: 1,
+
   createdAt: -1,
 });
 
