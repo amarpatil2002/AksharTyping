@@ -167,7 +167,10 @@ export async function verifyOtp(req, res, next) {
       });
     }
 
-    const isMatch = await bcrypt.compare(otp, challenge.codeHash);
+    // Normalize OTP before comparison.
+    const normalizedOtp = String(otp).trim();
+
+    const isMatch = await bcrypt.compare(normalizedOtp, challenge.codeHash);
 
     if (!isMatch) {
       challenge.attempts += 1;
@@ -184,7 +187,7 @@ export async function verifyOtp(req, res, next) {
       });
     }
 
-    // Consume the OTP so it cannot be reused.
+    // OTP is valid. Consume it immediately.
     challenge.consumedAt = new Date();
 
     if (purpose === "verify_email") {
@@ -216,7 +219,7 @@ export async function verifyOtp(req, res, next) {
       });
     }
 
-    // Password reset: store a hashed, short-lived token on this challenge.
+    // Password reset
     const resetToken = randomBytes(32).toString("hex");
 
     challenge.resetTokenHash = createHash("sha256")

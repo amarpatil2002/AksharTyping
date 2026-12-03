@@ -1,0 +1,16 @@
+export const ROUTES = Object.freeze({
+  home: "/",
+  login: "/login",
+  register: "/register",
+  verifyOtp: "/verify-otp",
+  forgotPassword: "/forgot-password",
+  resetPassword: "/reset-password",
+  dashboard: "/dashboard",
+  typingExams: "/typing-exams",
+  typingExamPattern: "/typing-exams/:examId",
+  typingExam: (examId: string) => `/typing-exams/${encodeURIComponent(examId)}`,
+  myAttempts: "/my-attempts",
+  results: "/results",
+  settings: "/settings",
+  notFound: "*",
+});

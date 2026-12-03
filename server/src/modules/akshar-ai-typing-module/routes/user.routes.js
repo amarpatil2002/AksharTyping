@@ -15,6 +15,7 @@ const handle = (controllerAction) => (req, res, next) =>
   Promise.resolve(controllerAction(req, res, next)).catch(next);
 
 router.use(verifyToken, requireRole("user"));
+
 router.get("/exams", handle(controller.listActiveExams));
 router.get(
   "/passages",

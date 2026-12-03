@@ -3,6 +3,7 @@
 import * as bhc from "./custom-engines/bhc.engine.js";
 import * as mpsc from "./custom-engines/mpsc.engine.js";
 import * as rssbLdc from "./custom-engines/rssbLdc.engine.js";
+import * as sscChsl from "./custom-engines/sscChsl.engine.js";
 
 import { TYPING_LANGUAGES } from "../../../constant/typing.constants.js";
 
@@ -21,7 +22,7 @@ import { calculateHybridResult } from "./hybridResult.engine.js";
  * its engine module here.
  */
 
-const FAMILIES = Object.freeze([bhc, mpsc, rssbLdc]);
+const FAMILIES = Object.freeze([bhc, mpsc, rssbLdc, sscChsl]);
 
 /**
  * =========================================================
@@ -60,6 +61,10 @@ function getExamConfig(engineId) {
     return rssbLdc.getRssbLdcEngine(normalizedEngineId);
   }
 
+  if (sscChsl.hasSscChslEngine?.(normalizedEngineId)) {
+    return sscChsl.getSscChslEngine(normalizedEngineId);
+  }
+
   throw new Error(`Unknown exam engineId: ${normalizedEngineId}`);
 }
 
@@ -77,7 +82,8 @@ function hasExamEngine(engineId) {
     (family) =>
       family.hasBhcExam?.(normalizedEngineId) ||
       family.hasMpscExam?.(normalizedEngineId) ||
-      family.hasRssbLdcEngine?.(normalizedEngineId),
+      family.hasRssbLdcEngine?.(normalizedEngineId) ||
+      family.hasSscChslEngine?.(normalizedEngineId),
   );
 }
 
@@ -411,6 +417,14 @@ function calculateExamResult({ engineId, coreResult, elapsedSeconds }) {
     });
   }
 
+  if (sscChsl.hasSscChslEngine?.(engineId)) {
+    return sscChsl.calculateSscChslResult({
+      engineId,
+      coreResult: examEngineInput,
+      elapsedSeconds,
+    });
+  }
+
   throw new Error(`Exam engine not registered: ${engineId}`);
 }
 
@@ -426,6 +440,8 @@ const MPSC_EXAMS = mpsc.MPSC_EXAMS;
 
 const RSSB_LDC_ENGINES = rssbLdc.RSSB_LDC_ENGINES;
 
+const SSC_CHSL_ENGINES = sscChsl.SSC_CHSL_ENGINES;
+
 /**
  * =========================================================
  * EXPORTS
@@ -440,4 +456,5 @@ export {
   BHC_EXAMS,
   MPSC_EXAMS,
   RSSB_LDC_ENGINES,
+  SSC_CHSL_ENGINES,
 };
