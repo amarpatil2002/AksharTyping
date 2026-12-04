@@ -747,3 +747,26 @@ export async function changePassword(req, res, next) {
     return next(error);
   }
 }
+
+export async function getProfile(req, res, next) {
+  try {
+    const user = await User.findById(req.user.id).select("-__v").lean();
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Profile fetched successfully",
+      data: {
+        user,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}

@@ -22,8 +22,9 @@ export function AuthLayout({ children }: PropsWithChildren) {
               Practice with precision. Perform with confidence.
             </h1>
             <p className="mt-6 text-lg leading-8 text-slate-400">
-              Prepare for Indian government typing examinations with exam-specific
-              rules, accurate evaluation, and performance insights.
+              Prepare for Indian government typing examinations with
+              exam-specific rules, accurate evaluation, and performance
+              insights.
             </p>
           </div>
         </div>
@@ -45,7 +46,8 @@ export function AuthLayout({ children }: PropsWithChildren) {
           </div>
           {children}
           <p className="mt-8 text-center text-xs text-slate-400">
-            © {new Date().getFullYear()} Akshar AI. Built for focused exam preparation.
+            © {new Date().getFullYear()} Akshar AI. Built for focused exam
+            preparation.
           </p>
         </div>
       </section>

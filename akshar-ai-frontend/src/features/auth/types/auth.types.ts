@@ -6,6 +6,7 @@ export interface AuthUser {
   email: string;
   emailVerified: boolean;
   role: string;
+  avatarUrl: string | null;
 }
 
 export interface LoginPayload {

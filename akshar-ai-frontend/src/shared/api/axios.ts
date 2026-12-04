@@ -1,7 +1,6 @@
 import axios, {
-  AxiosError,
   type AxiosInstance,
-  type InternalAxiosRequestConfig
+  type InternalAxiosRequestConfig,
 } from "axios";
 
 const API_BASE_URL =
@@ -26,25 +25,21 @@ function createClient(withAuth: boolean): AxiosInstance {
     baseURL: API_BASE_URL,
     timeout: 15_000,
     withCredentials: true,
-    headers: { "Content-Type": "application/json" }
+    headers: {
+      "Content-Type": "application/json",
+    },
   });
 
   if (withAuth) {
-    client.interceptors.request.use(
-      (config: InternalAxiosRequestConfig) => {
-        const token = getAccessToken();
-        if (token) config.headers.Authorization = `Bearer ${token}`;
-        return config;
-      }
-    );
+    client.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+      const token = getAccessToken();
 
-    client.interceptors.response.use(
-      (response) => response,
-      async (error: AxiosError) => {
-        if (error.response?.status === 401) clearAccessToken();
-        return Promise.reject(error);
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
       }
-    );
+
+      return config;
+    });
   }
 
   return client;
@@ -56,6 +51,7 @@ export const plainApi = createClient(false);
 export function getApiErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
     const data = error.response?.data;
+
     if (
       typeof data === "object" &&
       data !== null &&
@@ -64,12 +60,15 @@ export function getApiErrorMessage(error: unknown): string {
     ) {
       return data.message;
     }
+
     if (error.code === "ECONNABORTED") {
       return "The request timed out. Please try again.";
     }
+
     if (!error.response) {
       return "Unable to connect to the server. Please check your internet connection.";
     }
   }
+
   return "Something went wrong. Please try again.";
 }

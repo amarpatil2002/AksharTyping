@@ -9,7 +9,7 @@ import type {
   RequestOtpPayload,
   ResetPasswordPayload,
   VerifyOtpPayload,
-  VerifyOtpResponse
+  VerifyOtpResponse,
 } from "../types/auth.types";
 
 export const authService = {
@@ -18,10 +18,12 @@ export const authService = {
     return response.data;
   },
 
-  async verifyOtp(payload: VerifyOtpPayload): Promise<ApiResponse<VerifyOtpResponse>> {
+  async verifyOtp(
+    payload: VerifyOtpPayload,
+  ): Promise<ApiResponse<VerifyOtpResponse>> {
     const response = await plainApi.post<ApiResponse<VerifyOtpResponse>>(
       "/api/v1/auth/verify-otp",
-      payload
+      payload,
     );
     return response.data;
   },
@@ -34,29 +36,35 @@ export const authService = {
   async login(payload: LoginPayload): Promise<LoginResponse> {
     const response = await plainApi.post<ApiResponse<LoginResponse>>(
       "/api/v1/auth/login",
-      payload
+      payload,
     );
     return response.data.data;
   },
 
   async resetPassword(payload: ResetPasswordPayload) {
-    const response = await plainApi.post("/api/v1/auth/reset-password", payload);
+    const response = await plainApi.post(
+      "/api/v1/auth/reset-password",
+      payload,
+    );
     return response.data;
   },
 
   async refresh(): Promise<RefreshResponse> {
     const response = await plainApi.post<ApiResponse<RefreshResponse>>(
-      "/api/v1/auth/refresh"
+      "/api/v1/auth/refresh",
     );
     return response.data.data;
   },
 
   async getCurrentUser(): Promise<AuthUser> {
-    const response = await api.get<ApiResponse<AuthUser>>("/api/v1/auth/me");
-    return response.data.data;
+    const response = await api.get<ApiResponse<{ user: AuthUser }>>(
+      "/api/v1/auth/profile",
+    );
+
+    return response.data.data.user;
   },
 
   async logout() {
     await plainApi.post("/api/v1/auth/logout");
-  }
+  },
 };

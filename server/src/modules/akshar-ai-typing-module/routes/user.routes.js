@@ -14,8 +14,6 @@ const router = Router();
 const handle = (controllerAction) => (req, res, next) =>
   Promise.resolve(controllerAction(req, res, next)).catch(next);
 
-router.use(verifyToken, requireRole("user"));
-
 router.get("/exams", handle(controller.listActiveExams));
 
 router.get(
@@ -34,12 +32,6 @@ router.get(
   handle(controller.listActivePassages),
 );
 
-router.post(
-  "/attempts/start",
-  validateRequest(startAttemptBody),
-  handle(controller.startAttempt),
-);
-
 // Demo route
 router.post(
   "/demo/start",
@@ -48,6 +40,21 @@ router.post(
     req.isDemo = true;
     next();
   },
+  handle(controller.startAttempt),
+);
+
+router.post(
+  "/attempts/:attemptId/submit",
+  validateRequest(attemptIdParams, "params"),
+  validateRequest(submitAttemptBody),
+  handle(controller.submitAttempt),
+);
+
+router.use(verifyToken, requireRole("user"));
+
+router.post(
+  "/attempts/start",
+  validateRequest(startAttemptBody),
   handle(controller.startAttempt),
 );
 
@@ -62,12 +69,7 @@ router.get(
   validateRequest(attemptIdParams, "params"),
   handle(controller.getAttempt),
 );
-router.post(
-  "/attempts/:attemptId/submit",
-  validateRequest(attemptIdParams, "params"),
-  validateRequest(submitAttemptBody),
-  handle(controller.submitAttempt),
-);
+
 router.get(
   "/results/:attemptId",
   validateRequest(attemptIdParams, "params"),
