@@ -1,11 +1,8 @@
 import { useMemo, useState } from "react";
 import { Search, SlidersHorizontal, X, GraduationCap } from "lucide-react";
 
-import { Navbar } from "../../../components/layout/Navbar";
-
 import { useAsyncData } from "../hooks/useAsyncData";
 import { typingExamApi } from "../services/typingExamApi";
-
 import type { TypingExam } from "../types/typingExam.types";
 
 import { ExamCard } from "../components/ExamCard";
@@ -14,10 +11,6 @@ import { ErrorState, LoadingState } from "../components/AsyncState";
 type ScopeFilter = "ALL" | "CENTRAL" | "STATE";
 
 export function TypingExamsPage() {
-  // ======================================================
-  // FETCH EXAMINATIONS
-  // ======================================================
-
   const { data, loading, error } = useAsyncData(
     () => typingExamApi.getTypingExams(),
     [],
@@ -25,18 +18,10 @@ export function TypingExamsPage() {
 
   const exams = useMemo(() => data ?? [], [data]);
 
-  // ======================================================
-  // FILTER STATES
-  // ======================================================
-
   const [search, setSearch] = useState("");
   const [scope, setScope] = useState<ScopeFilter>("ALL");
   const [authority, setAuthority] = useState("ALL");
   const [language, setLanguage] = useState("ALL");
-
-  // ======================================================
-  // DYNAMIC FILTER OPTIONS
-  // ======================================================
 
   const authorities = useMemo(
     () =>
@@ -49,10 +34,6 @@ export function TypingExamsPage() {
       [...new Set(exams.map((exam) => exam.language).filter(Boolean))].sort(),
     [exams],
   );
-
-  // ======================================================
-  // FILTER EXAMINATIONS
-  // ======================================================
 
   const filteredExams = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -71,10 +52,8 @@ export function TypingExamsPage() {
         searchableFields.some((value) => value?.toLowerCase().includes(query));
 
       const matchesScope = scope === "ALL" || exam.scope === scope;
-
       const matchesAuthority =
         authority === "ALL" || exam.authority === authority;
-
       const matchesLanguage = language === "ALL" || exam.language === language;
 
       return (
@@ -82,10 +61,6 @@ export function TypingExamsPage() {
       );
     });
   }, [exams, search, scope, authority, language]);
-
-  // ======================================================
-  // RESET FILTERS
-  // ======================================================
 
   const resetFilters = () => {
     setSearch("");
@@ -100,82 +75,65 @@ export function TypingExamsPage() {
     authority !== "ALL" ||
     language !== "ALL";
 
-  // ======================================================
-  // PAGE UI
-  // ======================================================
-
   return (
     <div className="min-h-screen bg-[#f6f9ff] text-slate-900">
-      <Navbar />
-
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        {/* ==================================================
-            PAGE HEADER
-        ================================================== */}
-
-        <section className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+      <main className="mx-auto max-w-6xl px-4 py-3 sm:px-6 sm:py-4 lg:px-8">
+        {/* Compact Page Header */}
+        <section className="flex flex-col gap-2 border-b border-slate-200/80 pb-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="mb-3 inline-flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700">
-              <GraduationCap className="h-4 w-4" />
-              Akshar AI · Examination Catalogue
+            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-extrabold tracking-wider text-blue-700">
+              <GraduationCap className="h-3.5 w-3.5" />
+              AKSHAR AI
+              <span className="text-slate-300">/</span>
+              EXAMINATION CATALOGUE
             </div>
 
-            <h1 className="text-3xl font-black tracking-tight text-slate-950 sm:text-4xl">
-              Typing Exams
+            <h1 className="text-xl font-black tracking-tight text-slate-950 sm:text-2xl">
+              Typing Examinations
             </h1>
 
-            <p className="mt-2 max-w-xl text-sm leading-6 text-slate-500">
-              Explore government typing examinations, understand their
-              requirements and practise with exam-specific passages.
+            <p className="mt-0.5 text-xs text-slate-500">
+              Explore government typing exams and practise with exam-specific
+              passages.
             </p>
           </div>
 
-          <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
-              <GraduationCap className="h-5 w-5" />
+          <div className="flex w-fit items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-sm">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+              <GraduationCap className="h-4 w-4" />
             </div>
 
             <div>
-              <p className="text-xl font-black leading-6 text-slate-950">
+              <p className="text-lg font-black leading-5 text-slate-950">
                 {exams.length}
               </p>
-
-              <p className="text-xs font-semibold text-slate-500">
+              <p className="text-[10px] font-semibold text-slate-500">
                 Active Examinations
               </p>
             </div>
           </div>
         </section>
 
-        {/* ==================================================
-            SEARCH AND FILTER SECTION
-        ================================================== */}
-
-        <section className="mt-7 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="grid gap-3 lg:grid-cols-[1.6fr_1fr_1fr]">
-            {/* Search */}
-
+        {/* Search and Filters */}
+        <section className="mt-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <div className="grid gap-2 md:grid-cols-[1.5fr_1fr_1fr]">
             <label className="relative block">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-
               <input
                 type="text"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="Search exam, authority, post or code..."
-                className="h-11 w-full rounded-lg border border-slate-200 bg-[#f8faff] pl-10 pr-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                className="h-9 w-full rounded-lg border border-slate-200 bg-[#f8faff] pl-9 pr-3 text-xs text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100"
               />
             </label>
-
-            {/* Authority Filter */}
 
             <select
               value={authority}
               onChange={(event) => setAuthority(event.target.value)}
-              className="h-11 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
             >
               <option value="ALL">All Authorities</option>
-
               {authorities.map((item) => (
                 <option key={item} value={item}>
                   {item}
@@ -183,15 +141,12 @@ export function TypingExamsPage() {
               ))}
             </select>
 
-            {/* Language Filter */}
-
             <select
               value={language}
               onChange={(event) => setLanguage(event.target.value)}
-              className="h-11 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold capitalize text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold capitalize text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
             >
               <option value="ALL">All Languages</option>
-
               {languages.map((item) => (
                 <option key={item} value={item}>
                   {item}
@@ -200,12 +155,10 @@ export function TypingExamsPage() {
             </select>
           </div>
 
-          {/* Scope Filters */}
-
-          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
-            <span className="mr-2 inline-flex items-center gap-2 text-xs font-bold text-slate-500">
-              <SlidersHorizontal className="h-4 w-4" />
-              Exam Scope
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+            <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-bold text-slate-500">
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Scope
             </span>
 
             {(["ALL", "CENTRAL", "STATE"] as ScopeFilter[]).map((item) => (
@@ -213,9 +166,9 @@ export function TypingExamsPage() {
                 key={item}
                 type="button"
                 onClick={() => setScope(item)}
-                className={`rounded-lg px-4 py-2 text-xs font-bold transition ${
+                className={`rounded-md px-3 py-1.5 text-[11px] font-bold transition ${
                   scope === item
-                    ? "bg-blue-600 text-white shadow-sm"
+                    ? "bg-blue-600 text-white"
                     : "border border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
                 }`}
               >
@@ -227,94 +180,74 @@ export function TypingExamsPage() {
               </button>
             ))}
 
-            {/* Clear Filters */}
-
             {hasActiveFilters && (
               <button
                 type="button"
                 onClick={resetFilters}
-                className="ml-auto inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold text-slate-500 transition hover:bg-rose-50 hover:text-rose-600"
+                className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-bold text-slate-500 transition hover:bg-rose-50 hover:text-rose-600"
               >
-                <X className="h-3.5 w-3.5" />
-                Clear Filters
+                <X className="h-3 w-3" />
+                Clear
               </button>
             )}
           </div>
         </section>
 
-        {/* ==================================================
-            EXAM LIST HEADER
-        ================================================== */}
-
-        <div className="mb-4 mt-8 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-extrabold text-slate-950">
-              Available Examinations
-            </h2>
-
-            <p className="mt-1 text-xs text-slate-500">
-              Select an examination to view its details and typing requirements.
-            </p>
-          </div>
-
-          <span className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600">
-            {filteredExams.length}{" "}
-            {filteredExams.length === 1 ? "Exam" : "Exams"} Found
-          </span>
-        </div>
-
-        {/* ==================================================
-            LOADING STATE
-        ================================================== */}
-
-        {loading && <LoadingState label="Loading typing examinations..." />}
-
-        {/* ==================================================
-            ERROR STATE
-        ================================================== */}
-
-        {!loading && error && <ErrorState message={error} />}
-
-        {/* ==================================================
-            EXAM CARDS
-        ================================================== */}
-
-        {!loading && !error && filteredExams.length > 0 && (
-          <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-            {filteredExams.map((exam) => (
-              <ExamCard key={exam._id} exam={exam} />
-            ))}
-          </div>
-        )}
-
-        {/* ==================================================
-            EMPTY STATE
-        ================================================== */}
-
-        {!loading && !error && filteredExams.length === 0 && (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-              <Search className="h-6 w-6" />
+        {/* Exam List */}
+        <section className="mt-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-950">
+                Available Examinations
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Select an examination to view its details and requirements.
+              </p>
             </div>
 
-            <h3 className="mt-4 text-base font-extrabold text-slate-900">
-              No Examinations Found
-            </h3>
-
-            <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-slate-500">
-              We couldn't find any examinations matching your search. Try
-              changing your search terms or filters.
-            </p>
-
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="mt-5 rounded-lg bg-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700"
-            >
-              Reset Filters
-            </button>
+            <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-600">
+              {filteredExams.length}{" "}
+              {filteredExams.length === 1 ? "Exam" : "Exams"} Found
+            </span>
           </div>
-        )}
+
+          {loading && <LoadingState label="Loading typing examinations..." />}
+
+          {!loading && error && <ErrorState message={error} />}
+
+          {!loading && !error && filteredExams.length > 0 && (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredExams.map((exam) => (
+                <ExamCard key={exam._id} exam={exam} />
+              ))}
+            </div>
+          )}
+
+          {!loading && !error && filteredExams.length === 0 && (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-white px-5 py-8 text-center">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                <Search className="h-5 w-5" />
+              </div>
+
+              <h3 className="mt-3 text-sm font-extrabold text-slate-900">
+                No Examinations Found
+              </h3>
+
+              <p className="mx-auto mt-1 max-w-sm text-xs text-slate-500">
+                No examinations match your search or selected filters. Try
+                changing your search terms.
+              </p>
+
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-blue-700"
+              >
+                Reset Filters
+              </button>
+            </div>
+          )}
+        </section>
       </main>
     </div>
   );

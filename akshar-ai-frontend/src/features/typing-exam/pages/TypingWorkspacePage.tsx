@@ -1,128 +1,441 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, Clock3, Gauge, Pause, Play, RotateCcw, Send } from "lucide-react";
-import { Navbar } from "../../../components/layout/Navbar";
+import {
+  AlertTriangle,
+  Bookmark,
+  BookOpen,
+  CheckCircle2,
+  LockKeyhole,
+  Search,
+  Keyboard,
+  Clock3,
+  FileText,
+} from "lucide-react";
+
+import { ROUTES } from "../../../app/config/routes";
+import { getAccessToken, getApiErrorMessage } from "../../../shared/api/axios";
 import { ErrorState, LoadingState } from "../components/AsyncState";
 import { useAsyncData } from "../hooks/useAsyncData";
 import { typingExamApi } from "../services/typingExamApi";
-import { countWords } from "../utils/format";
+import type { TypingPassage } from "../types/typingExam.types";
+import { countWords, formatDuration } from "../utils/format";
 
-export function TypingWorkspacePage() {
-  const { examId = "", passageId = "" } = useParams();
+type PassageFilter = "ALL" | "DEMO" | "LOGIN_REQUIRED";
+
+export function PassageSelectionPage() {
+  const { examId = "" } = useParams();
   const navigate = useNavigate();
-  const { data: exams } = useAsyncData(typingExamApi.getTypingExams, []);
-  const { data: passages, loading, error } = useAsyncData(() => typingExamApi.getExamPassages(examId), [examId]);
+
+  const [filter, setFilter] = useState<PassageFilter>("ALL");
+  const [search, setSearch] = useState("");
+  const [bookmarks, setBookmarks] = useState<string[]>([]);
+  const [startingPassageId, setStartingPassageId] = useState<string | null>(
+    null,
+  );
+  const [startError, setStartError] = useState<string | null>(null);
+
+  const { data: exams } = useAsyncData(
+    () => typingExamApi.getTypingExams(),
+    [],
+  );
+
+  const {
+    data: passages,
+    loading,
+    error,
+  } = useAsyncData(() => typingExamApi.getExamPassages(examId), [examId]);
+
   const exam = exams?.find((item) => item._id === examId);
-  const passage = passages?.find((item) => item._id === passageId);
+  const isAuthenticated = Boolean(getAccessToken());
 
-  const [typedText, setTypedText] = useState("");
-  const [remaining, setRemaining] = useState(600);
-  const [running, setRunning] = useState(true);
-  const [submitted, setSubmitted] = useState(false);
+  const filteredPassages = useMemo(() => {
+    return (passages ?? []).filter((passage) => {
+      const matchesSearch = passage.title
+        .toLowerCase()
+        .includes(search.trim().toLowerCase());
 
-  const duration = exam?.durationSeconds ?? 600;
-  const elapsed = duration - remaining;
-  const typedWords = countWords(typedText);
-  const minutes = Math.max(elapsed / 60, 1 / 60);
-  const wpm = elapsed > 0 ? Math.round(typedWords / minutes) : 0;
-  const originalWords = useMemo(() => passage ? countWords(passage.text) : 0, [passage]);
-  const progress = originalWords ? Math.min(100, Math.round((typedWords / originalWords) * 100)) : 0;
-  const accuracy = useMemo(() => {
-    if (!typedText.trim() || !passage) return 100;
-    const expected = passage.text.trim().split(/\s+/u);
-    const actual = typedText.trim().split(/\s+/u);
-    const compared = Math.min(expected.length, actual.length);
-    if (!compared) return 100;
-    let matches = 0;
-    for (let index = 0; index < compared; index += 1) {
-      if (expected[index] === actual[index]) matches += 1;
+      const isDemo = passage.guestAccess === true;
+
+      const matchesFilter =
+        filter === "ALL" ||
+        (filter === "DEMO" && isDemo) ||
+        (filter === "LOGIN_REQUIRED" && !isDemo);
+
+      return matchesSearch && matchesFilter;
+    });
+  }, [passages, search, filter]);
+
+  const demoCount =
+    passages?.filter((passage) => passage.guestAccess === true).length ?? 0;
+
+  const lockedCount = (passages?.length ?? 0) - demoCount;
+
+  // Start exactly one server-side attempt before opening the workspace.
+  const startPassage = async (passage: TypingPassage) => {
+    if (!examId || startingPassageId !== null) return;
+
+    const isDemoAccessible = passage.guestAccess === true;
+
+    // Guests can only start demo-accessible passages.
+    if (!isAuthenticated && !isDemoAccessible) {
+      navigate(ROUTES.login, {
+        state: {
+          from: ROUTES.typingTest(examId, passage._id),
+        },
+      });
+      return;
     }
-    return Math.round((matches / actual.length) * 1000) / 10;
-  }, [typedText, passage]);
 
-  useEffect(() => {
-    setRemaining(duration);
-  }, [duration]);
+    setStartingPassageId(passage._id);
+    setStartError(null);
 
-  useEffect(() => {
-    if (!running || submitted || remaining <= 0) return;
-    const timer = window.setInterval(() => setRemaining((value) => Math.max(0, value - 1)), 1000);
-    return () => window.clearInterval(timer);
-  }, [running, submitted, remaining]);
+    try {
+      const payload = {
+        examId,
+        passageId: passage._id,
+      };
 
-  useEffect(() => {
-    if (remaining === 0) setRunning(false);
-  }, [remaining]);
+      // Authenticated users get a real practice attempt.
+      // Guests get a demo attempt.
+      const result = isAuthenticated
+        ? await typingExamApi.startAttempt(payload)
+        : await typingExamApi.startDemoAttempt(payload);
 
-  if (loading) return <><Navbar /><main className="mx-auto max-w-7xl px-4 py-10"><LoadingState label="Preparing typing workspace..." /></main></>;
-  if (error) return <><Navbar /><main className="mx-auto max-w-7xl px-4 py-10"><ErrorState message={error} /></main></>;
-  if (!passage) return <><Navbar /><main className="mx-auto max-w-7xl px-4 py-10"><ErrorState message="Passage not found for this examination." /></main></>;
+      if (!result?.attemptId) {
+        throw new Error("The server did not return an attempt ID.");
+      }
 
-  const timeLabel = `${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
+      const storageKey = `typing-attempt:${examId}:${passage._id}`;
 
-  const finish = () => {
-    setRunning(false);
-    setSubmitted(true);
+      sessionStorage.setItem(storageKey, result.attemptId);
+
+      navigate(ROUTES.typingTest(examId, passage._id), {
+        state: {
+          attemptId: result.attemptId,
+          durationSeconds: result.durationSeconds,
+          startedAt: result.startedAt,
+        },
+      });
+    } catch (error) {
+      setStartError(getApiErrorMessage(error));
+    } finally {
+      setStartingPassageId(null);
+    }
+  };
+
+  const toggleBookmark = (passageId: string) => {
+    setBookmarks((current) =>
+      current.includes(passageId)
+        ? current.filter((id) => id !== passageId)
+        : [...current, passageId],
+    );
   };
 
   return (
-    <div className="min-h-screen bg-[#f6f7fb] text-slate-900">
-      <Navbar />
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-          <div><p className="text-xs font-bold text-slate-500">{exam?.name || "Typing Examination"} · {passage.title}</p><h1 className="mt-1 text-2xl font-black">Typing Exam</h1></div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <Metric icon={<Clock3 />} value={timeLabel} label="Time left" alert={remaining <= 60} />
-            <Metric icon={<Gauge />} value={`${wpm}`} label="WPM" />
-            <Metric icon={<CheckCircle2 />} value={`${accuracy}%`} label="Accuracy*" />
-            <Metric icon={<Send />} value={`${typedWords}`} label="Words typed" />
+    <div className="min-h-screen bg-[#f6f9ff] text-slate-900">
+      <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-7">
+        {/* Header */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-bold text-blue-700">
+              <BookOpen className="h-4 w-4" />
+              TYPING PRACTICE
+              <span className="text-slate-300">/</span>
+              PASSAGE LIBRARY
+            </div>
+
+            <h1 className="mt-2 text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">
+              Choose Your Passage
+            </h1>
+
+            <p className="mt-1 text-sm text-slate-500">
+              Select a passage and start your typing practice.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Stat value={String(passages?.length ?? 0)} label="Passages" />
+            <Stat value={String(bookmarks.length)} label="Saved" />
           </div>
         </div>
 
-        <div className="mt-6 grid gap-5 lg:grid-cols-2">
-          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4"><h2 className="text-sm font-black">Original Passage</h2><span className="text-xs font-bold text-slate-500">{originalWords} words</span></div>
-            <div className="max-h-[560px] overflow-y-auto whitespace-pre-wrap p-5 text-sm leading-8 text-slate-700">{passage.text}</div>
-          </section>
+        {/* Exam information */}
+        {exam && (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-100 bg-white px-4 py-3 shadow-sm">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+                <Keyboard className="h-5 w-5" />
+              </div>
 
-          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4"><h2 className="text-sm font-black">Your Typing Area</h2><span className="rounded-md bg-violet-50 px-2 py-1 text-[10px] font-bold text-violet-700 capitalize">{passage.language}</span></div>
-            <textarea
-              autoFocus
-              value={typedText}
-              onChange={(event) => setTypedText(event.target.value)}
-              disabled={!running || submitted}
-              spellCheck={false}
-              placeholder="Start typing the passage here..."
-              className="min-h-[420px] w-full resize-none border-0 p-5 text-sm leading-8 text-slate-800 outline-none placeholder:text-slate-300 focus:ring-0 disabled:bg-slate-50"
-            />
-            <div className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500">Keep typing continuously. Avoid copying and pasting during practice.</div>
-          </section>
-        </div>
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-extrabold text-slate-900">
+                  {exam.name}
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  {exam.authority} · {exam.examType}
+                </p>
+              </div>
+            </div>
 
-        <section className="mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-sm font-black">Typing progress</p><p className="text-xs font-bold text-slate-500">{typedWords} / {originalWords} words</p></div>
-          <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-violet-600 transition-all" style={{ width: `${progress}%` }} /></div>
-          <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-            <p className="max-w-xl text-[11px] leading-5 text-slate-500">*Accuracy shown here is a live word-position estimate for practice UI, not the official exam evaluation formula.</p>
-            <div className="flex flex-wrap gap-2">
-              <button onClick={() => setRunning((value) => !value)} disabled={submitted || remaining === 0} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-extrabold text-slate-700 disabled:opacity-40">{running ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}{running ? "Pause" : "Resume"}</button>
-              <button onClick={() => { setTypedText(""); setRemaining(duration); setRunning(true); setSubmitted(false); }} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-extrabold text-slate-700"><RotateCcw className="h-4 w-4" /> Restart</button>
-              <button onClick={finish} disabled={submitted} className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-50"><Send className="h-4 w-4" /> End Practice</button>
+            <div className="flex flex-wrap items-center gap-2">
+              <InfoBadge
+                icon={<Clock3 className="h-3.5 w-3.5" />}
+                label={formatDuration(exam.durationSeconds)}
+              />
+              <InfoBadge label={exam.language} />
             </div>
           </div>
-        </section>
+        )}
 
-        {submitted && (
-          <section className="mt-5 rounded-2xl border border-violet-200 bg-violet-50 p-5">
-            <div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 h-5 w-5 text-violet-700" /><div><h2 className="font-black text-violet-950">Practice session ended</h2><p className="mt-1 text-sm leading-6 text-violet-900">You typed {typedWords} words at approximately {wpm} WPM. This is a local practice summary only; no attempt has been submitted to the server.</p><div className="mt-4 flex flex-wrap gap-2"><button onClick={() => navigate(`/typing-exams/${encodeURIComponent(examId)}/passages`)} className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-bold text-white">Choose another passage</button><button onClick={() => { setTypedText(""); setRemaining(duration); setRunning(true); setSubmitted(false); }} className="rounded-lg border border-violet-300 bg-white px-4 py-2 text-xs font-bold text-violet-800">Try again</button></div></div></div>
-          </section>
+        {/* Filters and search */}
+        <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap gap-2">
+            <FilterButton
+              active={filter === "ALL"}
+              onClick={() => setFilter("ALL")}
+            >
+              All Passages
+              <span>{passages?.length ?? 0}</span>
+            </FilterButton>
+
+            <FilterButton
+              active={filter === "DEMO"}
+              onClick={() => setFilter("DEMO")}
+            >
+              Demo
+              <span>{demoCount}</span>
+            </FilterButton>
+
+            <FilterButton
+              active={filter === "LOGIN_REQUIRED"}
+              onClick={() => setFilter("LOGIN_REQUIRED")}
+            >
+              Login Required
+              <span>{lockedCount}</span>
+            </FilterButton>
+          </div>
+
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search passages..."
+              className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+            />
+          </div>
+        </div>
+
+        {/* Start API error */}
+        {startError && (
+          <div
+            role="alert"
+            className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <p>{startError}</p>
+          </div>
+        )}
+
+        {/* Passage loading and error */}
+        {loading && (
+          <div className="mt-5">
+            <LoadingState label="Loading exam passages..." />
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="mt-5">
+            <ErrorState message={error} />
+          </div>
+        )}
+
+        {!loading && !error && (
+          <>
+            <div className="mb-3 mt-5 flex items-center justify-between">
+              <p className="text-sm font-bold text-slate-700">
+                Available Passages
+              </p>
+              <p className="text-xs text-slate-500">
+                {filteredPassages.length} found
+              </p>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredPassages.map((passage, index) => {
+                const bookmarked = bookmarks.includes(passage._id);
+                const isDemo = passage.guestAccess === true;
+                const locked = !isDemo && !isAuthenticated;
+                const isStarting = startingPassageId === passage._id;
+                const words = passage.wordCount ?? countWords(passage.text);
+
+                return (
+                  <article
+                    key={passage._id}
+                    className="group flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-md"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+                          <FileText className="h-4 w-4" />
+                        </div>
+
+                        <span className="text-xs font-bold text-slate-400">
+                          PASSAGE {String(index + 1).padStart(2, "0")}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleBookmark(passage._id)}
+                        title={
+                          bookmarked ? "Remove bookmark" : "Bookmark passage"
+                        }
+                        aria-label={
+                          bookmarked ? "Remove bookmark" : "Bookmark passage"
+                        }
+                        className={`rounded-lg border p-2 transition ${
+                          bookmarked
+                            ? "border-blue-200 bg-blue-50 text-blue-700"
+                            : "border-slate-200 text-slate-400 hover:bg-slate-50 hover:text-blue-600"
+                        }`}
+                      >
+                        <Bookmark
+                          className="h-4 w-4"
+                          fill={bookmarked ? "currentColor" : "none"}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="mt-3 min-h-[66px]">
+                      <h3 className="line-clamp-2 text-sm font-extrabold leading-5 text-slate-900">
+                        {passage.title}
+                      </h3>
+
+                      <p className="mt-1 line-clamp-1 text-xs text-slate-500">
+                        {passage.source || "Practice passage"} ·{" "}
+                        {passage.language}
+                      </p>
+                    </div>
+
+                    <div className="mt-3 flex items-center gap-3 border-t border-slate-100 pt-3">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                        <FileText className="h-3.5 w-3.5 text-slate-400" />
+                        {words} words
+                      </div>
+
+                      <span className="h-3 w-px bg-slate-200" />
+
+                      <div
+                        className={`flex items-center gap-1 text-xs font-bold ${
+                          locked ? "text-amber-600" : "text-emerald-600"
+                        }`}
+                      >
+                        {locked ? (
+                          <LockKeyhole className="h-3.5 w-3.5" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        {locked ? "Login required" : "Available"}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void startPassage(passage)}
+                      disabled={startingPassageId !== null}
+                      className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2.5 text-xs font-extrabold text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {isStarting
+                        ? "Starting Test..."
+                        : locked
+                          ? "Unlock Passage"
+                          : "Start Typing Test"}
+
+                      {isStarting ? (
+                        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                      ) : locked ? (
+                        <LockKeyhole className="h-3.5 w-3.5" />
+                      ) : (
+                        <BookOpen className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+
+            {filteredPassages.length === 0 && (
+              <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
+                <Search className="mx-auto h-8 w-8 text-slate-300" />
+
+                <h3 className="mt-3 text-sm font-bold text-slate-800">
+                  No passages found
+                </h3>
+
+                <p className="mt-1 text-xs text-slate-500">
+                  Try another search or select a different filter.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("");
+                    setFilter("ALL");
+                    setStartError(null);
+                  }}
+                  className="mt-3 text-xs font-bold text-blue-700 hover:text-blue-800"
+                >
+                  Clear filters
+                </button>
+              </div>
+            )}
+          </>
         )}
       </main>
     </div>
   );
 }
 
-function Metric({ icon, value, label, alert = false }: { icon: React.ReactNode; value: string; label: string; alert?: boolean }) {
-  return <div className={`min-w-24 rounded-xl border px-3 py-2.5 ${alert ? "border-rose-200 bg-rose-50" : "border-slate-200 bg-white"}`}><div className="flex items-center gap-1.5 text-violet-600">{icon}<span className={`text-sm font-black tabular-nums ${alert ? "text-rose-700" : "text-slate-900"}`}>{value}</span></div><p className="mt-1 text-[10px] font-bold text-slate-500">{label}</p></div>;
+function Stat({ value, label }: { value: string; label: string }) {
+  return (
+    <div className="min-w-[76px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-center">
+      <p className="text-lg font-black leading-5 text-slate-900">{value}</p>
+      <p className="mt-1 text-[10px] font-semibold text-slate-500">{label}</p>
+    </div>
+  );
+}
+
+function InfoBadge({ icon, label }: { icon?: React.ReactNode; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-600">
+      {icon}
+      {label}
+    </span>
+  );
+}
+
+function FilterButton({
+  children,
+  active,
+  onClick,
+}: {
+  children: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition ${
+        active
+          ? "bg-blue-600 text-white shadow-sm"
+          : "border border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:text-blue-700"
+      }`}
+    >
+      {children}
+    </button>
+  );
 }

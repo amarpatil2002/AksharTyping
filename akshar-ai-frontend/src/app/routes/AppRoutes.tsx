@@ -90,6 +90,14 @@ const TypingWorkspacePage = lazy(() =>
   })),
 );
 
+const PracticePage = lazy(
+  () => import("../../features/practice/pages/PracticePage"),
+);
+
+const PracticeWorkspaceRoute = lazy(
+  () => import("../../features/practice/pages/PracticeWorkspaceRoute"),
+);
+
 // -------------------- Attempts --------------------
 
 const AttemptsPage = lazy(() =>
@@ -192,11 +200,28 @@ export function AppRoutes() {
           }
         />
 
+        <Route
+          path={ROUTES.practice}
+          element={
+            <Lazy>
+              <PracticePage />
+            </Lazy>
+          }
+        />
+
         {/* ADD FUTURE PUBLIC WEBSITE ROUTES HERE */}
       </Route>
 
       {/* Typing workspace is also public, but uses its own layout. */}
       <Route element={<TypingWorkspaceLayout />}>
+        <Route
+          path={ROUTES.practiceWorkspace}
+          element={
+            <Lazy>
+              <PracticeWorkspaceRoute />
+            </Lazy>
+          }
+        />
         <Route
           path={ROUTES.typingWorkspace}
           element={

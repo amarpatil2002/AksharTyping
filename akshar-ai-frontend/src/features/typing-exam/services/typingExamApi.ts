@@ -4,6 +4,10 @@ import type { ApiResponse } from "../../../shared/types/api.types";
 
 import type {
   ExamSpecification,
+  StartAttemptPayload,
+  StartAttemptResponse,
+  SubmitAttemptPayload,
+  SubmitAttemptResponse,
   TypingExam,
   TypingPassage,
 } from "../types/typingExam.types";
@@ -87,5 +91,56 @@ export const typingExamApi = {
     return unwrapArray(response.data).filter(
       (passage) => passage.status === undefined || passage.status === "ACTIVE",
     );
+  },
+
+  // ====================================================
+  // 5. START DEMO ATTEMPT
+  // POST /api/v1/typing/attempts/demo/start
+  // Guest and authenticated users
+  // ====================================================
+
+  async startDemoAttempt(
+    payload: StartAttemptPayload,
+  ): Promise<StartAttemptResponse> {
+    const response = await api.post<ApiResponse<StartAttemptResponse>>(
+      "/api/v1/typing/demo/start",
+      payload,
+    );
+
+    return unwrapOne(response.data);
+  },
+
+  // ====================================================
+  // 6. START ACTUAL TYPING ATTEMPT
+  // POST /api/v1/typing/attempts/start
+  // Authentication required
+  // ====================================================
+
+  async startAttempt(
+    payload: StartAttemptPayload,
+  ): Promise<StartAttemptResponse> {
+    const response = await api.post<ApiResponse<StartAttemptResponse>>(
+      "/api/v1/typing/attempts/start",
+      payload,
+    );
+
+    return unwrapOne(response.data);
+  },
+
+  // ====================================================
+  // 7. SUBMIT TYPING ATTEMPT
+  // POST /api/v1/typing/attempts/submit
+  // ====================================================
+
+  async submitAttempt(
+    attemptId: string,
+    payload: SubmitAttemptPayload,
+  ): Promise<SubmitAttemptResponse> {
+    const response = await api.post<ApiResponse<SubmitAttemptResponse>>(
+      `/api/v1/typing/attempts/${encodeURIComponent(attemptId)}/submit`,
+      payload,
+    );
+
+    return unwrapOne(response.data);
   },
 };

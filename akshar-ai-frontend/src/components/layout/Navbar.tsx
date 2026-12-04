@@ -1,30 +1,94 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   Bell,
   ChevronDown,
   ClipboardList,
+  GraduationCap,
   House,
+  Keyboard,
   LayoutDashboard,
   LogOut,
   Menu,
   Settings,
   Trophy,
   X,
+  Layers,
+  MapPin,
+  Star,
 } from "lucide-react";
 
 import { ROUTES } from "../../app/config/routes";
 import { useAuth } from "../../features/auth/context/useAuth";
 
 // --------------------------------------------------
+// Types
+// --------------------------------------------------
+
+type NavigationItem = {
+  label: string;
+  to: string | null;
+  icon?: typeof House;
+};
+
+// --------------------------------------------------
+// Navigation configuration
+// null means that the route is not implemented yet.
+// --------------------------------------------------
+
+const mainNavigation: NavigationItem[] = [
+  {
+    label: "Home",
+    to: ROUTES.home,
+    icon: House,
+  },
+  {
+    label: "Practice",
+    to: ROUTES.practice,
+    icon: Keyboard,
+  },
+  {
+    label: "Exam Guide",
+    to: null,
+  },
+  {
+    label: "Pricing",
+    to: null,
+  },
+];
+
+const examDropdownItems: NavigationItem[] = [
+  {
+    label: "All Examinations",
+    to: ROUTES.typingExams,
+    icon: Keyboard,
+  },
+  {
+    label: "Central Exams",
+    to: null,
+    icon: Layers,
+  },
+  {
+    label: "State Exams",
+    to: null,
+    icon: MapPin,
+  },
+  {
+    label: "Popular Exams",
+    to: null,
+    icon: Star,
+  },
+];
+
+// --------------------------------------------------
 // Helpers
 // --------------------------------------------------
 
-function getInitials(name: string) {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
+function getInitials(name?: string) {
+  if (!name?.trim()) return "AI";
 
-  if (!parts.length) return "AI";
+  const parts = name.trim().split(/\s+/).filter(Boolean);
 
   if (parts.length === 1) {
     return parts[0].slice(0, 2).toUpperCase();
@@ -34,51 +98,7 @@ function getInitials(name: string) {
 }
 
 // --------------------------------------------------
-// Guest navigation
-// --------------------------------------------------
-
-const guestNavigation = [
-  {
-    label: "Home",
-    to: ROUTES.home,
-    icon: House,
-  },
-  {
-    label: "Typing Exams",
-    to: ROUTES.typingExams,
-    icon: ClipboardList,
-  },
-];
-
-// --------------------------------------------------
-// Authenticated navigation
-// --------------------------------------------------
-
-const userNavigation = [
-  {
-    label: "Home",
-    to: ROUTES.home,
-    icon: House,
-  },
-  {
-    label: "Typing Exams",
-    to: ROUTES.typingExams,
-    icon: ClipboardList,
-  },
-  {
-    label: "My Results",
-    to: ROUTES.results,
-    icon: Trophy,
-  },
-  {
-    label: "My Attempts",
-    to: ROUTES.myAttempts,
-    icon: ClipboardList,
-  },
-];
-
-// --------------------------------------------------
-// Navbar component
+// Navbar
 // --------------------------------------------------
 
 export function Navbar() {
@@ -86,11 +106,13 @@ export function Navbar() {
   const navigate = useNavigate();
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [examDropdownOpen, setExamDropdownOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [mobileExamOpen, setMobileExamOpen] = useState(false);
 
   const isAuthenticated = status === "authenticated" && Boolean(user);
 
-  const navigation = isAuthenticated ? userNavigation : guestNavigation;
+  const isLoading = status === "loading";
 
   // ------------------------------------------------
   // Close menus
@@ -98,7 +120,9 @@ export function Navbar() {
 
   function closeMenus() {
     setMobileOpen(false);
+    setExamDropdownOpen(false);
     setAccountOpen(false);
+    setMobileExamOpen(false);
   }
 
   // ------------------------------------------------
@@ -116,38 +140,99 @@ export function Navbar() {
   }
 
   // ------------------------------------------------
-  // Desktop navigation styling
+  // Desktop navigation styles
   // ------------------------------------------------
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     [
-      "flex items-center gap-2 rounded-lg px-3 py-2.5",
-      "text-sm font-semibold transition-colors duration-200",
+      "inline-flex items-center gap-2 rounded-lg px-3 py-2.5",
+      "text-sm font-semibold transition-all duration-200",
       isActive
-        ? "bg-blue-600 text-white shadow-sm"
-        : "text-slate-600 hover:bg-blue-50 hover:text-blue-700",
-    ].join(" ");
-
-  // ------------------------------------------------
-  // Mobile navigation styling
-  // ------------------------------------------------
-
-  const mobileNavLinkClass = ({ isActive }: { isActive: boolean }) =>
-    [
-      "flex items-center gap-3 rounded-xl px-4 py-3",
-      "text-sm font-semibold transition-colors",
-      isActive
-        ? "bg-blue-600 text-white shadow-sm"
+        ? "bg-blue-100 text-blue-800"
         : "text-slate-700 hover:bg-blue-50 hover:text-blue-700",
     ].join(" ");
 
+  // ------------------------------------------------
+  // Dropdown navigation item
+  // ------------------------------------------------
+
+  function DropdownItem({
+    item,
+    onClick,
+  }: {
+    item: NavigationItem;
+    onClick: () => void;
+  }) {
+    const Icon = item.icon;
+
+    if (!item.to) {
+      return (
+        <div
+          aria-disabled="true"
+          title="This section is not available yet"
+          className="flex cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-400"
+        >
+          {Icon && <Icon className="h-4 w-4" />}
+          <span>{item.label}</span>
+          <span className="ml-auto text-[9px] font-bold uppercase tracking-wide text-slate-400">
+            Soon
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <Link
+        to={item.to}
+        onClick={onClick}
+        className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+      >
+        {Icon && <Icon className="h-4 w-4 text-blue-600" />}
+        {item.label}
+      </Link>
+    );
+  }
+
+  // ------------------------------------------------
+  // Account menu link
+  // ------------------------------------------------
+
+  function AccountLink({
+    to,
+    icon,
+    children,
+  }: {
+    to: string | null;
+    icon: ReactNode;
+    children: ReactNode;
+  }) {
+    if (!to) {
+      return null;
+    }
+
+    return (
+      <Link
+        to={to}
+        onClick={closeMenus}
+        className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+      >
+        {icon}
+        {children}
+      </Link>
+    );
+  }
+
+  // ------------------------------------------------
+  // Render
+  // ------------------------------------------------
+
   return (
-    <header className="sticky top-0 z-50 border-b border-slate-200 bg-white/95 shadow-sm backdrop-blur-md">
+    <header className="sticky top-0 z-50 border-b border-slate-200 bg-white shadow-sm">
       {/* ==========================================
           MAIN NAVBAR
       ========================================== */}
 
-      <div className="mx-auto flex h-[72px] max-w-7xl items-center gap-5 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-[72px] max-w-7xl items-center gap-4 px-4 sm:px-6 lg:px-8">
         {/* Brand */}
 
         <Link
@@ -155,8 +240,8 @@ export function Navbar() {
           onClick={closeMenus}
           className="flex shrink-0 items-center gap-2.5"
         >
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-950 text-lg font-black text-white">
-            A
+          <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
+            <Keyboard className="h-6 w-6" />
           </span>
 
           <span className="text-xl font-black tracking-tight text-slate-950">
@@ -169,47 +254,136 @@ export function Navbar() {
         ======================================== */}
 
         <nav className="ml-5 hidden items-center gap-1 xl:flex">
-          {navigation.map((item) => {
-            const Icon = item.icon;
+          {/* Home */}
 
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === ROUTES.home}
-                className={navLinkClass}
-              >
-                <Icon className="h-4 w-4" />
-                {item.label}
-              </NavLink>
-            );
-          })}
+          {mainNavigation
+            .filter((item) => item.label === "Home")
+            .map((item) => {
+              if (!item.to) return null;
+
+              const Icon = item.icon;
+
+              return (
+                <NavLink
+                  key={item.label}
+                  to={item.to}
+                  end
+                  className={navLinkClass}
+                >
+                  {Icon && <Icon className="h-4 w-4" />}
+                  {item.label}
+                </NavLink>
+              );
+            })}
+
+          {/* Typing Exams Dropdown */}
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setExamDropdownOpen((open) => !open)}
+              aria-expanded={examDropdownOpen}
+              className={[
+                "inline-flex items-center gap-2 rounded-lg px-4 py-2.5",
+                "text-sm font-semibold transition",
+                examDropdownOpen
+                  ? "bg-blue-100 text-blue-800"
+                  : "text-slate-700 hover:bg-blue-50 hover:text-blue-700",
+              ].join(" ")}
+            >
+              <GraduationCap className="h-4 w-4" />
+              Typing Exams
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${
+                  examDropdownOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {examDropdownOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Close examination dropdown"
+                  className="fixed inset-0 z-40 cursor-default"
+                  onClick={() => setExamDropdownOpen(false)}
+                />
+
+                <div className="absolute left-0 top-[calc(100%+12px)] z-50 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
+                  <div className="px-3 py-2">
+                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                      Explore examinations
+                    </p>
+                  </div>
+
+                  {examDropdownItems.map((item) => (
+                    <DropdownItem
+                      key={item.label}
+                      item={item}
+                      onClick={closeMenus}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Other navigation items */}
+
+          {mainNavigation
+            .filter((item) => item.label !== "Home")
+            .map((item) => {
+              if (!item.to) {
+                return (
+                  <span
+                    key={item.label}
+                    aria-disabled="true"
+                    title="This section is not available yet"
+                    className="cursor-not-allowed rounded-lg px-3 py-2.5 text-sm font-semibold text-slate-400"
+                  >
+                    {item.label}
+                  </span>
+                );
+              }
+
+              return (
+                <NavLink key={item.label} to={item.to} className={navLinkClass}>
+                  {item.label}
+                </NavLink>
+              );
+            })}
         </nav>
 
         {/* ========================================
-            DESKTOP RIGHT SECTION
+            RIGHT SECTION
         ======================================== */}
 
         <div className="ml-auto hidden items-center gap-3 xl:flex">
           {/* Guest actions */}
 
-          {!isAuthenticated && status !== "loading" && (
+          {!isAuthenticated && !isLoading && (
             <>
               <Link
                 to={ROUTES.login}
-                className="rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 hover:text-blue-700"
+                className="rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
               >
-                Log in
+                Log In
               </Link>
 
               <Link
                 to={ROUTES.register}
-                className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700"
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700"
               >
-                Sign Up
+                Register Free
                 <ArrowRight className="h-4 w-4" />
               </Link>
             </>
+          )}
+
+          {/* Loading state */}
+
+          {isLoading && (
+            <div className="h-10 w-32 animate-pulse rounded-lg bg-slate-100" />
           )}
 
           {/* Authenticated actions */}
@@ -224,7 +398,6 @@ export function Navbar() {
                 className="relative rounded-lg p-2.5 text-slate-600 transition hover:bg-blue-50 hover:text-blue-700"
               >
                 <Bell className="h-5 w-5" />
-
                 <span className="absolute right-2 top-2 h-2 w-2 rounded-full border-2 border-white bg-blue-600" />
               </button>
 
@@ -235,8 +408,7 @@ export function Navbar() {
                   type="button"
                   onClick={() => setAccountOpen((open) => !open)}
                   aria-expanded={accountOpen}
-                  aria-label="Open account menu"
-                  className="flex items-center gap-2.5 rounded-xl border border-slate-200 px-2.5 py-2 transition hover:bg-slate-50"
+                  className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 transition hover:border-blue-200 hover:bg-blue-50/50"
                 >
                   {user.avatarUrl ? (
                     <img
@@ -245,7 +417,7 @@ export function Navbar() {
                       className="h-9 w-9 rounded-lg object-cover"
                     />
                   ) : (
-                    <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-950 text-xs font-bold text-white">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-xs font-bold text-white">
                       {getInitials(user.name)}
                     </span>
                   )}
@@ -267,20 +439,16 @@ export function Navbar() {
                   />
                 </button>
 
-                {/* Dropdown content */}
-
                 {accountOpen && (
                   <>
                     <button
                       type="button"
-                      aria-label="Close account menu"
+                      aria-label="Close account dropdown"
                       className="fixed inset-0 z-40 cursor-default"
                       onClick={() => setAccountOpen(false)}
                     />
 
                     <div className="absolute right-0 top-[calc(100%+12px)] z-50 w-64 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
-                      {/* User information */}
-
                       <div className="border-b border-slate-100 bg-slate-50 px-4 py-4">
                         <p className="truncate text-sm font-bold text-slate-900">
                           {user.name}
@@ -291,47 +459,35 @@ export function Navbar() {
                         </p>
                       </div>
 
-                      {/* Account links */}
-
-                      <div className="p-2">
-                        <Link
+                      <div className="space-y-1 p-2">
+                        <AccountLink
                           to={ROUTES.dashboard}
-                          onClick={closeMenus}
-                          className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+                          icon={<LayoutDashboard className="h-4 w-4" />}
                         >
-                          <LayoutDashboard className="h-4 w-4" />
                           Dashboard
-                        </Link>
+                        </AccountLink>
 
-                        <Link
+                        <AccountLink
                           to={ROUTES.myAttempts}
-                          onClick={closeMenus}
-                          className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+                          icon={<ClipboardList className="h-4 w-4" />}
                         >
-                          <ClipboardList className="h-4 w-4" />
                           My Attempts
-                        </Link>
+                        </AccountLink>
 
-                        <Link
+                        <AccountLink
                           to={ROUTES.results}
-                          onClick={closeMenus}
-                          className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+                          icon={<Trophy className="h-4 w-4" />}
                         >
-                          <Trophy className="h-4 w-4" />
                           My Results
-                        </Link>
+                        </AccountLink>
 
-                        <Link
+                        <AccountLink
                           to={ROUTES.settings}
-                          onClick={closeMenus}
-                          className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+                          icon={<Settings className="h-4 w-4" />}
                         >
-                          <Settings className="h-4 w-4" />
                           Settings
-                        </Link>
+                        </AccountLink>
                       </div>
-
-                      {/* Logout */}
 
                       <div className="border-t border-slate-100 p-2">
                         <button
@@ -340,7 +496,7 @@ export function Navbar() {
                           className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold text-red-600 transition hover:bg-red-50"
                         >
                           <LogOut className="h-4 w-4" />
-                          Sign out
+                          Sign Out
                         </button>
                       </div>
                     </div>
@@ -351,16 +507,14 @@ export function Navbar() {
           )}
         </div>
 
-        {/* ========================================
-            MOBILE MENU BUTTON
-        ======================================== */}
+        {/* Mobile menu button */}
 
         <button
           type="button"
           onClick={() => setMobileOpen((open) => !open)}
-          aria-label={mobileOpen ? "Close navigation" : "Open navigation"}
+          aria-label={mobileOpen ? "Close menu" : "Open menu"}
           aria-expanded={mobileOpen}
-          className="ml-auto rounded-lg border border-slate-200 p-2.5 text-slate-700 transition hover:bg-slate-50 xl:hidden"
+          className="ml-auto rounded-lg border border-slate-200 p-2.5 text-slate-700 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 xl:hidden"
         >
           {mobileOpen ? (
             <X className="h-5 w-5" />
@@ -377,37 +531,113 @@ export function Navbar() {
       {mobileOpen && (
         <div className="border-t border-slate-200 bg-white shadow-lg xl:hidden">
           <div className="mx-auto max-w-7xl space-y-2 px-4 py-4 sm:px-6">
-            {/* Navigation links */}
+            {/* Home */}
 
-            <nav className="space-y-1">
-              {navigation.map((item) => {
-                const Icon = item.icon;
+            <NavLink
+              to={ROUTES.home}
+              end
+              onClick={closeMenus}
+              className={({ isActive }) =>
+                [
+                  "flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-semibold",
+                  isActive
+                    ? "bg-blue-600 text-white"
+                    : "text-slate-700 hover:bg-blue-50 hover:text-blue-700",
+                ].join(" ")
+              }
+            >
+              <House className="h-5 w-5" />
+              Home
+            </NavLink>
 
-                return (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.to === ROUTES.home}
-                    onClick={closeMenus}
-                    className={mobileNavLinkClass}
-                  >
-                    <Icon className="h-5 w-5" />
-                    {item.label}
-                  </NavLink>
-                );
-              })}
-            </nav>
+            {/* Mobile exam dropdown */}
 
-            {/* Guest mobile actions */}
+            <div>
+              <button
+                type="button"
+                onClick={() => setMobileExamOpen((open) => !open)}
+                aria-expanded={mobileExamOpen}
+                className="flex w-full items-center justify-between rounded-xl px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+              >
+                <span className="flex items-center gap-3">
+                  <GraduationCap className="h-5 w-5" />
+                  Typing Exams
+                </span>
 
-            {!isAuthenticated && status !== "loading" && (
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform ${
+                    mobileExamOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {mobileExamOpen && (
+                <div className="ml-4 mt-1 space-y-1 border-l-2 border-blue-100 pl-3">
+                  {examDropdownItems.map((item) => {
+                    const Icon = item.icon;
+
+                    if (!item.to) {
+                      return (
+                        <div
+                          key={item.label}
+                          aria-disabled="true"
+                          className="flex cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-medium text-slate-400"
+                        >
+                          {Icon && <Icon className="h-4 w-4" />}
+                          {item.label}
+                          <span className="ml-auto text-[9px] font-bold">
+                            Soon
+                          </span>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <Link
+                        key={item.label}
+                        to={item.to}
+                        onClick={closeMenus}
+                        className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+                      >
+                        {Icon && <Icon className="h-4 w-4 text-blue-600" />}
+                        {item.label}
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Other navigation items */}
+
+            {mainNavigation
+              .filter((item) => item.label !== "Home")
+              .map((item) => (
+                <div
+                  key={item.label}
+                  aria-disabled={!item.to}
+                  title={
+                    !item.to ? "This section is not available yet" : undefined
+                  }
+                  className="flex cursor-not-allowed items-center rounded-xl px-4 py-3 text-sm font-semibold text-slate-400"
+                >
+                  {item.label}
+                  <span className="ml-auto text-[9px] font-bold uppercase">
+                    Soon
+                  </span>
+                </div>
+              ))}
+
+            {/* Guest actions */}
+
+            {!isAuthenticated && !isLoading && (
               <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-4">
                 <Link
                   to={ROUTES.login}
                   onClick={closeMenus}
                   className="rounded-xl border border-slate-200 py-3 text-center text-sm font-bold text-slate-700 transition hover:bg-slate-50"
                 >
-                  Log in
+                  Log In
                 </Link>
 
                 <Link
@@ -415,17 +645,15 @@ export function Navbar() {
                   onClick={closeMenus}
                   className="rounded-xl bg-blue-600 py-3 text-center text-sm font-bold text-white transition hover:bg-blue-700"
                 >
-                  Sign Up
+                  Register Free
                 </Link>
               </div>
             )}
 
-            {/* Authenticated mobile account */}
+            {/* Authenticated account */}
 
             {isAuthenticated && user && (
               <div className="border-t border-slate-100 pt-4">
-                {/* User information */}
-
                 <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3">
                   {user.avatarUrl ? (
                     <img
@@ -434,7 +662,7 @@ export function Navbar() {
                       className="h-11 w-11 rounded-xl object-cover"
                     />
                   ) : (
-                    <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-950 text-xs font-bold text-white">
+                    <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-600 text-xs font-bold text-white">
                       {getInitials(user.name)}
                     </span>
                   )}
@@ -450,46 +678,38 @@ export function Navbar() {
                   </div>
                 </div>
 
-                {/* Account links */}
-
                 <div className="mt-2 space-y-1">
-                  <Link
+                  <MobileAccountLink
                     to={ROUTES.dashboard}
                     onClick={closeMenus}
-                    className="flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                    icon={<LayoutDashboard className="h-4 w-4" />}
                   >
-                    <LayoutDashboard className="h-4 w-4" />
                     Dashboard
-                  </Link>
+                  </MobileAccountLink>
 
-                  <Link
+                  <MobileAccountLink
                     to={ROUTES.myAttempts}
                     onClick={closeMenus}
-                    className="flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                    icon={<ClipboardList className="h-4 w-4" />}
                   >
-                    <ClipboardList className="h-4 w-4" />
                     My Attempts
-                  </Link>
+                  </MobileAccountLink>
 
-                  <Link
+                  <MobileAccountLink
                     to={ROUTES.results}
                     onClick={closeMenus}
-                    className="flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                    icon={<Trophy className="h-4 w-4" />}
                   >
-                    <Trophy className="h-4 w-4" />
                     My Results
-                  </Link>
+                  </MobileAccountLink>
 
-                  <Link
+                  <MobileAccountLink
                     to={ROUTES.settings}
                     onClick={closeMenus}
-                    className="flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                    icon={<Settings className="h-4 w-4" />}
                   >
-                    <Settings className="h-4 w-4" />
                     Settings
-                  </Link>
-
-                  {/* Logout */}
+                  </MobileAccountLink>
 
                   <button
                     type="button"
@@ -497,7 +717,7 @@ export function Navbar() {
                     className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm font-semibold text-red-600 transition hover:bg-red-50"
                   >
                     <LogOut className="h-4 w-4" />
-                    Sign out
+                    Sign Out
                   </button>
                 </div>
               </div>
@@ -506,5 +726,34 @@ export function Navbar() {
         </div>
       )}
     </header>
+  );
+}
+
+// --------------------------------------------------
+// Mobile account link
+// --------------------------------------------------
+
+function MobileAccountLink({
+  to,
+  onClick,
+  icon,
+  children,
+}: {
+  to: string | null;
+  onClick: () => void;
+  icon: ReactNode;
+  children: ReactNode;
+}) {
+  if (!to) return null;
+
+  return (
+    <Link
+      to={to}
+      onClick={onClick}
+      className="flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+    >
+      {icon}
+      {children}
+    </Link>
   );
 }

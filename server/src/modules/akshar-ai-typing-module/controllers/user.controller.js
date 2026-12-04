@@ -216,30 +216,162 @@ export async function listActivePassages(req, res) {
  *     ↓
  *   attempt
  */
+// export async function startAttempt(req, res) {
+//   const { examId, passageId } = req.validatedBody;
+
+//   /**
+//    * -------------------------------------------------------
+//    * Find active exam
+//    * -------------------------------------------------------
+//    */
+//   const exam = await TypingExam.findOne({
+//     _id: examId,
+//     status: "ACTIVE",
+//   });
+
+//   if (!exam) {
+//     return fail(res, 404, "Active exam not found");
+//   }
+
+//   /**
+//    * -------------------------------------------------------
+//    * Validate duration
+//    * -------------------------------------------------------
+//    *
+//    * Duration belongs to the exam configuration.
+//    */
+//   const durationSeconds = Number(exam.durationSeconds);
+
+//   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+//     return fail(res, 500, "Exam duration is not configured correctly.");
+//   }
+
+//   /**
+//    * -------------------------------------------------------
+//    * Find active passage
+//    * -------------------------------------------------------
+//    */
+//   const passage = await TypingPassage.findOne({
+//     _id: passageId,
+//     examId: exam._id,
+//     status: "ACTIVE",
+//   });
+
+//   if (!passage) {
+//     return fail(res, 404, "Active passage not found for this exam");
+//   }
+
+//   /**
+//    * -------------------------------------------------------
+//    * Validate passage language
+//    * -------------------------------------------------------
+//    */
+//   if (passage.language !== exam.language) {
+//     return fail(res, 422, "Passage language must match exam language");
+//   }
+
+//   /**
+//    * -------------------------------------------------------
+//    * Validate demo access
+//    * -------------------------------------------------------
+//    *
+//    * The demo route sets:
+//    *
+//    *   req.isDemo = true
+//    *
+//    * Therefore a guest can only start passages where:
+//    *
+//    *   guestAccess === true
+//    *
+//    * Authenticated practice requests do not require
+//    * guestAccess.
+//    */
+//   if (req.isDemo === true && passage.guestAccess !== true) {
+//     return fail(res, 403, "This passage is not available for demo.");
+//   }
+
+//   /**
+//    * -------------------------------------------------------
+//    * Create attempt
+//    * -------------------------------------------------------
+//    */
+//   const startedAt = new Date();
+
+//   const attempt = await TypingAttempt.create({
+//     userId: userId(req),
+
+//     examId: exam._id,
+
+//     passageId: passage._id,
+
+//     originalText: passage.text,
+
+//     startedAt,
+//   });
+
+//   return ok(
+//     res,
+//     {
+//       attemptId: attempt.id,
+
+//       examId: exam.id,
+
+//       passageId: passage.id,
+
+//       durationSeconds,
+
+//       startedAt,
+
+//       passage: {
+//         title: passage.title,
+
+//         language: passage.language,
+
+//         text: passage.text,
+//       },
+//     },
+//     201,
+//   );
+// }
+
 export async function startAttempt(req, res) {
   const { examId, passageId } = req.validatedBody;
+
+  const isDemo = req.isDemo === true;
+
+  /**
+   * -------------------------------------------------------
+   * Validate user
+   * -------------------------------------------------------
+   */
+
+  const authenticatedUserId = req.user ? userId(req) : null;
+
+  if (!isDemo && !authenticatedUserId) {
+    return fail(res, 401, "Authentication required.");
+  }
 
   /**
    * -------------------------------------------------------
    * Find active exam
    * -------------------------------------------------------
    */
+
   const exam = await TypingExam.findOne({
     _id: examId,
     status: "ACTIVE",
   });
 
   if (!exam) {
-    return fail(res, 404, "Active exam not found");
+    return fail(res, 404, "Active exam not found.");
   }
 
   /**
    * -------------------------------------------------------
    * Validate duration
    * -------------------------------------------------------
-   *
-   * Duration belongs to the exam configuration.
    */
+
   const durationSeconds = Number(exam.durationSeconds);
 
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
@@ -251,6 +383,7 @@ export async function startAttempt(req, res) {
    * Find active passage
    * -------------------------------------------------------
    */
+
   const passage = await TypingPassage.findOne({
     _id: passageId,
     examId: exam._id,
@@ -258,7 +391,7 @@ export async function startAttempt(req, res) {
   });
 
   if (!passage) {
-    return fail(res, 404, "Active passage not found for this exam");
+    return fail(res, 404, "Active passage not found for this exam.");
   }
 
   /**
@@ -266,27 +399,18 @@ export async function startAttempt(req, res) {
    * Validate passage language
    * -------------------------------------------------------
    */
+
   if (passage.language !== exam.language) {
-    return fail(res, 422, "Passage language must match exam language");
+    return fail(res, 422, "Passage language must match exam language.");
   }
 
   /**
    * -------------------------------------------------------
    * Validate demo access
    * -------------------------------------------------------
-   *
-   * The demo route sets:
-   *
-   *   req.isDemo = true
-   *
-   * Therefore a guest can only start passages where:
-   *
-   *   guestAccess === true
-   *
-   * Authenticated practice requests do not require
-   * guestAccess.
    */
-  if (req.isDemo === true && passage.guestAccess !== true) {
+
+  if (isDemo && passage.guestAccess !== true) {
     return fail(res, 403, "This passage is not available for demo.");
   }
 
@@ -295,10 +419,11 @@ export async function startAttempt(req, res) {
    * Create attempt
    * -------------------------------------------------------
    */
+
   const startedAt = new Date();
 
   const attempt = await TypingAttempt.create({
-    userId: userId(req),
+    userId: authenticatedUserId,
 
     examId: exam._id,
 
@@ -307,7 +432,15 @@ export async function startAttempt(req, res) {
     originalText: passage.text,
 
     startedAt,
+
+    isDemo,
   });
+
+  /**
+   * -------------------------------------------------------
+   * Success response
+   * -------------------------------------------------------
+   */
 
   return ok(
     res,
@@ -322,11 +455,11 @@ export async function startAttempt(req, res) {
 
       startedAt,
 
+      isDemo,
+
       passage: {
         title: passage.title,
-
         language: passage.language,
-
         text: passage.text,
       },
     },

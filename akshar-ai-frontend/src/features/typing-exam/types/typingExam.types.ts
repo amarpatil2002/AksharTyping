@@ -94,3 +94,28 @@ export interface ApiEnvelope<T> {
     hasPreviousPage: boolean;
   };
 }
+
+export interface StartAttemptPayload {
+  examId: string;
+  passageId: string;
+}
+
+export interface StartAttemptResponse {
+  attemptId?: string;
+  examId?: string;
+  passageId?: string;
+  startedAt?: string;
+  durationSeconds?: number;
+  [key: string]: unknown;
+}
+
+export interface SubmitAttemptPayload {
+  submissionId: string;
+  typedText: string;
+}
+
+export interface SubmitAttemptResponse {
+  submissionId?: string;
+  result?: Record<string, unknown>;
+  [key: string]: unknown;
+}
