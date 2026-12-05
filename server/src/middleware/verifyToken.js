@@ -62,3 +62,17 @@ export async function verifyToken(req, res, next) {
     next(error);
   }
 }
+
+// Optional authentication
+export async function optionalVerifyToken(req, res, next) {
+  const authHeader = req.headers.authorization;
+
+  // No token: continue as guest.
+  if (!authHeader) {
+    req.user = null;
+    return next();
+  }
+
+  // Token provided: it must be valid.
+  return verifyToken(req, res, next);
+}

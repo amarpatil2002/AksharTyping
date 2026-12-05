@@ -42,6 +42,13 @@ const userSchema = new mongoose.Schema(
       required: true,
     },
 
+    categoryGroup: {
+      type: String,
+      enum: ["OPEN", "RESERVED"],
+      default: "OPEN",
+      required: true,
+    },
+
     lastLoginAt: {
       type: Date,
       default: null,

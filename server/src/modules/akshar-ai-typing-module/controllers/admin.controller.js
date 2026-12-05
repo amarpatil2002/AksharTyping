@@ -2,12 +2,41 @@ import TypingExam from "../models/TypingExam.js";
 import TypingPassage from "../models/TypingPassage.js";
 import ExamSpecification from "../models/ExamSpecification.js";
 import mongoose from "mongoose";
+import {
+  getExamConfig,
+  hasExamEngine,
+  MPSC_EXAMS,
+} from "../engines/examCalculation.engine.js";
 import { fail, ok } from "../utils/http.js";
+
+function validateEngineData(examData) {
+  if (!hasExamEngine(examData.code)) {
+    return `No typing engine is configured for exam code ${examData.code}.`;
+  }
+
+  const engine = getExamConfig(examData.code);
+  if (engine.language !== examData.language) {
+    return `Exam language must be ${engine.language} for this engine.`;
+  }
+  if (engine.examType !== examData.examType) {
+    return `Exam type must be ${engine.examType} for this engine.`;
+  }
+  if (
+    engine.durationSeconds &&
+    engine.durationSeconds !== examData.durationSeconds
+  ) {
+    return `Exam duration must be ${engine.durationSeconds} seconds for this engine.`;
+  }
+  return null;
+}
 
 /**
  * Create a new typing exam.
  */
 export async function createExam(req, res) {
+  const engineError = validateEngineData(req.validatedBody);
+  if (engineError) return fail(res, 422, engineError);
+
   const exam = await TypingExam.create(req.validatedBody);
 
   return ok(res, exam, 201);
@@ -44,6 +73,15 @@ export async function getExam(req, res) {
  */
 export async function updateExam(req, res) {
   const { examId } = req.validatedParams;
+
+  const currentExam = await TypingExam.findById(examId).lean();
+  if (!currentExam) return fail(res, 404, "Exam not found");
+
+  const engineError = validateEngineData({
+    ...currentExam,
+    ...req.validatedBody,
+  });
+  if (engineError) return fail(res, 422, engineError);
 
   const exam = await TypingExam.findByIdAndUpdate(
     examId,
@@ -129,6 +167,18 @@ export async function createPassage(req, res) {
 
   if (exam.language !== body.language) {
     return fail(res, 422, "Passage language must match exam language");
+  }
+
+  const mpscPolicy = MPSC_EXAMS[exam.code];
+  if (mpscPolicy) {
+    const passageWords = body.text.trim().split(/\s+/u).filter(Boolean).length;
+    if (passageWords !== mpscPolicy.passageWords) {
+      return fail(
+        res,
+        422,
+        `This MPSC passage must contain exactly ${mpscPolicy.passageWords} words.`,
+      );
+    }
   }
 
   const passage = await TypingPassage.create(body);

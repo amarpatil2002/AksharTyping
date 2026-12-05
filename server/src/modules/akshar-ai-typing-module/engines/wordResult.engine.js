@@ -1,35 +1,24 @@
-"use strict";
-
 /**
  * Akshar AI - Core Word Result Engine
  *
- * Responsible only for generic WORD-based typing metrics.
+ * Exam-independent WORD typing metrics and raw comparison evidence.
  *
  * Responsible for:
- *   - Expected word count
- *   - Typed word count
- *   - Correct word count
- *   - Incorrect word count
- *   - Missing word count
- *   - Extra word count
- *   - Error details with indexes
- *   - Accuracy
- *   - Gross WPM
- *   - Correct WPM
- *   - Elapsed time
- *   - Optional performance timeline
+ * - Expected, typed, correct, incorrect, missing and extra word counts
+ * - Word-level sequence alignment
+ * - Character-level comparison evidence inside substituted words
+ * - Word positions and text offsets
+ * - Accuracy, gross WPM, correct WPM and elapsed time
+ * - Optional performance timeline
  *
  * NOT responsible for:
- *   - Exam-specific marks
- *   - Pass/fail
- *   - Minimum WPM
- *   - Exam qualification
- *   - Negative marking
- *   - Official exam formulas
- *   - Exam-specific scoring
+ * - Full/half mistake classification
+ * - Exam-specific punctuation/capitalisation/spacing penalties
+ * - Marks, negative marking, pass/fail or qualification
+ * - Official exam formulas
  */
 
-const CORE_WORD_ENGINE_VERSION = "1.3.0";
+const CORE_WORD_ENGINE_VERSION = "1.4.0";
 
 const DEFAULT_OPTIONS = Object.freeze({
   caseSensitive: false,
@@ -38,16 +27,19 @@ const DEFAULT_OPTIONS = Object.freeze({
   locale: undefined,
 });
 
+const CHARACTER_ERROR_TYPES = Object.freeze({
+  SUBSTITUTION: "substitution",
+  MISSING: "missing",
+  EXTRA: "extra",
+});
+
 /**
  * Safely round a finite number.
  */
 function round(value, places = 2) {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
+  if (!Number.isFinite(value)) return 0;
 
   const factor = 10 ** places;
-
   const rounded = Math.round((value + Number.EPSILON) * factor) / factor;
 
   return Number.isFinite(rounded) ? rounded : 0;
@@ -57,27 +49,15 @@ function round(value, places = 2) {
  * Clamp a number to a range.
  */
 function clamp(value, min, max) {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-
+  if (!Number.isFinite(value)) return min;
   return Math.min(Math.max(value, min), max);
 }
 
 /**
  * Normalize typing text before comparison.
- *
- * Rules:
- * - Unicode NFC normalization
- * - Optional case normalization
- * - Optional punctuation/symbol normalization
- * - Optional whitespace normalization
  */
 function normalize(text, options = {}) {
-  const config = {
-    ...DEFAULT_OPTIONS,
-    ...options,
-  };
+  const config = { ...DEFAULT_OPTIONS, ...options };
 
   let value = String(text ?? "").normalize("NFC");
 
@@ -97,56 +77,242 @@ function normalize(text, options = {}) {
 }
 
 /**
- * Convert normalized text into words.
+ * Tokenize normalized text while retaining word positions.
+ *
+ * Word indexes: 1-based.
+ * Text offsets: 0-based UTF-16 offsets.
  */
-function words(text) {
-  if (!text) {
+function tokenizeWords(text) {
+  if (typeof text !== "string" || text.length === 0) {
     return [];
   }
 
-  return text.split(/\s+/u).filter(Boolean);
+  const tokens = [];
+  const pattern = /\S+/gu;
+
+  let match;
+
+  while ((match = pattern.exec(text)) !== null) {
+    tokens.push({
+      word: match[0],
+      index: tokens.length + 1,
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
+
+  return tokens;
+}
+
+/**
+ * Convert text into words.
+ * Kept for compatibility with existing callers.
+ */
+function words(text) {
+  return tokenizeWords(text).map((token) => token.word);
+}
+
+/**
+ * Compare characters inside one incorrect word.
+ *
+ * This produces raw comparison evidence only.
+ * It does NOT decide full mistakes or half mistakes.
+ */
+function compareWordCharacters(expectedWord, typedWord) {
+  const expectedChars = Array.from(String(expectedWord ?? ""));
+  const typedChars = Array.from(String(typedWord ?? ""));
+
+  const expectedCount = expectedChars.length;
+  const typedCount = typedChars.length;
+
+  const dp = Array.from({ length: expectedCount + 1 }, () =>
+    new Array(typedCount + 1).fill(0),
+  );
+
+  for (let i = 0; i <= expectedCount; i += 1) {
+    dp[i][0] = i;
+  }
+
+  for (let j = 0; j <= typedCount; j += 1) {
+    dp[0][j] = j;
+  }
+
+  for (let i = 1; i <= expectedCount; i += 1) {
+    for (let j = 1; j <= typedCount; j += 1) {
+      const cost = expectedChars[i - 1] === typedChars[j - 1] ? 0 : 1;
+
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost,
+      );
+    }
+  }
+
+  let i = expectedCount;
+  let j = typedCount;
+
+  let matchedCharacters = 0;
+  let substitutionCount = 0;
+  let missingCharacterCount = 0;
+  let extraCharacterCount = 0;
+
+  const errors = [];
+
+  while (i > 0 || j > 0) {
+    // Exact character match.
+    if (
+      i > 0 &&
+      j > 0 &&
+      expectedChars[i - 1] === typedChars[j - 1] &&
+      dp[i][j] === dp[i - 1][j - 1]
+    ) {
+      matchedCharacters += 1;
+
+      i -= 1;
+      j -= 1;
+
+      continue;
+    }
+
+    // Character substitution.
+    if (i > 0 && j > 0 && dp[i][j] === dp[i - 1][j - 1] + 1) {
+      substitutionCount += 1;
+
+      errors.push({
+        type: CHARACTER_ERROR_TYPES.SUBSTITUTION,
+        expected: expectedChars[i - 1],
+        typed: typedChars[j - 1],
+        expectedIndex: i,
+        typedIndex: j,
+      });
+
+      i -= 1;
+      j -= 1;
+
+      continue;
+    }
+
+    // Missing expected character.
+    if (i > 0 && dp[i][j] === dp[i - 1][j] + 1) {
+      missingCharacterCount += 1;
+
+      errors.push({
+        type: CHARACTER_ERROR_TYPES.MISSING,
+        expected: expectedChars[i - 1],
+        typed: null,
+        expectedIndex: i,
+        typedIndex: null,
+      });
+
+      i -= 1;
+
+      continue;
+    }
+
+    // Extra typed character.
+    if (j > 0 && dp[i][j] === dp[i][j - 1] + 1) {
+      extraCharacterCount += 1;
+
+      errors.push({
+        type: CHARACTER_ERROR_TYPES.EXTRA,
+        expected: null,
+        typed: typedChars[j - 1],
+        expectedIndex: null,
+        typedIndex: j,
+      });
+
+      j -= 1;
+
+      continue;
+    }
+
+    // Defensive fallback.
+    if (i > 0 && j > 0) {
+      substitutionCount += 1;
+
+      errors.push({
+        type: CHARACTER_ERROR_TYPES.SUBSTITUTION,
+        expected: expectedChars[i - 1],
+        typed: typedChars[j - 1],
+        expectedIndex: i,
+        typedIndex: j,
+      });
+
+      i -= 1;
+      j -= 1;
+    } else if (i > 0) {
+      missingCharacterCount += 1;
+
+      errors.push({
+        type: CHARACTER_ERROR_TYPES.MISSING,
+        expected: expectedChars[i - 1],
+        typed: null,
+        expectedIndex: i,
+        typedIndex: null,
+      });
+
+      i -= 1;
+    } else {
+      extraCharacterCount += 1;
+
+      errors.push({
+        type: CHARACTER_ERROR_TYPES.EXTRA,
+        expected: null,
+        typed: typedChars[j - 1],
+        expectedIndex: null,
+        typedIndex: j,
+      });
+
+      j -= 1;
+    }
+  }
+
+  errors.reverse();
+
+  return {
+    expectedCharacters: expectedCount,
+    typedCharacters: typedCount,
+    matchedCharacters,
+    substitutionCount,
+    missingCharacterCount,
+    extraCharacterCount,
+
+    editDistance:
+      substitutionCount + missingCharacterCount + extraCharacterCount,
+
+    errors,
+  };
 }
 
 /**
  * Compare expected and typed word sequences.
  *
- * Uses Levenshtein-style sequence alignment.
- *
- * Result invariants:
+ * Invariants:
  *
  * expectedWords =
  *   correctWords + incorrectWords + missingWords
  *
  * typedWords =
  *   correctWords + incorrectWords + extraWords
- *
- * Error details:
- *
- * incorrect:
- *   {
- *     index,
- *     expected,
- *     typed
- *   }
- *
- * missing:
- *   {
- *     index,
- *     word
- *   }
- *
- * extra:
- *   {
- *     index,
- *     word
- *   }
  */
 function compareWords(expected, typed) {
-  const expectedWords = words(expected);
-  const typedWords = words(typed);
+  const expectedTokens = tokenizeWords(String(expected ?? ""));
+  const typedTokens = tokenizeWords(String(typed ?? ""));
 
-  const expectedCount = expectedWords.length;
-  const typedCount = typedWords.length;
+  const expectedCount = expectedTokens.length;
+  const typedCount = typedTokens.length;
+
+  const characterMetrics = {
+    comparedWords: 0,
+    expectedCharacters: 0,
+    typedCharacters: 0,
+    matchedCharacters: 0,
+    substitutionCount: 0,
+    missingCharacterCount: 0,
+    extraCharacterCount: 0,
+    editDistance: 0,
+  };
 
   if (expectedCount === 0 && typedCount === 0) {
     return {
@@ -156,7 +322,7 @@ function compareWords(expected, typed) {
       incorrectWords: 0,
       missingWords: 0,
       extraWords: 0,
-
+      characterMetrics,
       errors: {
         incorrect: [],
         missing: [],
@@ -165,47 +331,31 @@ function compareWords(expected, typed) {
     };
   }
 
-  /*
-   * dp[i][j] = minimum edit distance required to transform
-   * the first i expected words into the first j typed words.
-   */
   const dp = Array.from({ length: expectedCount + 1 }, () =>
     new Array(typedCount + 1).fill(0),
   );
 
-  /*
-   * Base case:
-   * expected words -> empty typed input
-   */
   for (let i = 0; i <= expectedCount; i += 1) {
     dp[i][0] = i;
   }
 
-  /*
-   * Base case:
-   * empty expected input -> typed words
-   */
   for (let j = 0; j <= typedCount; j += 1) {
     dp[0][j] = j;
   }
 
-  /*
-   * Build dynamic-programming matrix.
-   */
+  // Build word-level Levenshtein matrix.
   for (let i = 1; i <= expectedCount; i += 1) {
     for (let j = 1; j <= typedCount; j += 1) {
-      const expectedWord = expectedWords[i - 1];
-      const typedWord = typedWords[j - 1];
+      const expectedWord = expectedTokens[i - 1].word;
+      const typedWord = typedTokens[j - 1].word;
 
       const substitutionCost = expectedWord === typedWord ? 0 : 1;
 
-      const deleteCost = dp[i - 1][j] + 1;
-
-      const insertCost = dp[i][j - 1] + 1;
-
-      const substituteCost = dp[i - 1][j - 1] + substitutionCost;
-
-      dp[i][j] = Math.min(deleteCost, insertCost, substituteCost);
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + substitutionCost,
+      );
     }
   }
 
@@ -221,17 +371,27 @@ function compareWords(expected, typed) {
   const missingErrors = [];
   const extraErrors = [];
 
-  /*
-   * Backtrack through the matrix.
-   */
+  function addCharacterMetrics(comparison) {
+    characterMetrics.comparedWords += 1;
+    characterMetrics.expectedCharacters += comparison.expectedCharacters;
+    characterMetrics.typedCharacters += comparison.typedCharacters;
+    characterMetrics.matchedCharacters += comparison.matchedCharacters;
+    characterMetrics.substitutionCount += comparison.substitutionCount;
+    characterMetrics.missingCharacterCount += comparison.missingCharacterCount;
+    characterMetrics.extraCharacterCount += comparison.extraCharacterCount;
+    characterMetrics.editDistance += comparison.editDistance;
+  }
+
   while (i > 0 || j > 0) {
-    /*
-     * Exact match.
-     */
+    const expectedToken = i > 0 ? expectedTokens[i - 1] : null;
+
+    const typedToken = j > 0 ? typedTokens[j - 1] : null;
+
+    // Exact word match.
     if (
       i > 0 &&
       j > 0 &&
-      expectedWords[i - 1] === typedWords[j - 1] &&
+      expectedToken.word === typedToken.word &&
       dp[i][j] === dp[i - 1][j - 1]
     ) {
       correctWords += 1;
@@ -242,17 +402,36 @@ function compareWords(expected, typed) {
       continue;
     }
 
-    /*
-     * Incorrect/substitution.
-     */
+    // Incorrect word / substitution.
     if (i > 0 && j > 0 && dp[i][j] === dp[i - 1][j - 1] + 1) {
+      const characterComparison = compareWordCharacters(
+        expectedToken.word,
+        typedToken.word,
+      );
+
       incorrectWords += 1;
 
       incorrectErrors.push({
-        index: i,
-        expected: expectedWords[i - 1],
-        typed: typedWords[j - 1],
+        index: expectedToken.index,
+        typedIndex: typedToken.index,
+
+        expected: expectedToken.word,
+        typed: typedToken.word,
+
+        expectedPosition: {
+          start: expectedToken.start,
+          end: expectedToken.end,
+        },
+
+        typedPosition: {
+          start: typedToken.start,
+          end: typedToken.end,
+        },
+
+        characterComparison,
       });
+
+      addCharacterMetrics(characterComparison);
 
       i -= 1;
       j -= 1;
@@ -260,15 +439,18 @@ function compareWords(expected, typed) {
       continue;
     }
 
-    /*
-     * Missing expected word.
-     */
+    // Missing expected word.
     if (i > 0 && dp[i][j] === dp[i - 1][j] + 1) {
       missingWords += 1;
 
       missingErrors.push({
-        index: i,
-        word: expectedWords[i - 1],
+        index: expectedToken.index,
+        word: expectedToken.word,
+
+        expectedPosition: {
+          start: expectedToken.start,
+          end: expectedToken.end,
+        },
       });
 
       i -= 1;
@@ -276,15 +458,18 @@ function compareWords(expected, typed) {
       continue;
     }
 
-    /*
-     * Extra typed word.
-     */
+    // Extra typed word.
     if (j > 0 && dp[i][j] === dp[i][j - 1] + 1) {
       extraWords += 1;
 
       extraErrors.push({
-        index: j,
-        word: typedWords[j - 1],
+        index: typedToken.index,
+        word: typedToken.word,
+
+        typedPosition: {
+          start: typedToken.start,
+          end: typedToken.end,
+        },
       });
 
       j -= 1;
@@ -292,17 +477,35 @@ function compareWords(expected, typed) {
       continue;
     }
 
-    /*
-     * Defensive fallback.
-     */
+    // Defensive fallback.
     if (i > 0 && j > 0) {
+      const characterComparison = compareWordCharacters(
+        expectedToken.word,
+        typedToken.word,
+      );
+
       incorrectWords += 1;
 
       incorrectErrors.push({
-        index: i,
-        expected: expectedWords[i - 1],
-        typed: typedWords[j - 1],
+        index: expectedToken.index,
+        typedIndex: typedToken.index,
+        expected: expectedToken.word,
+        typed: typedToken.word,
+
+        expectedPosition: {
+          start: expectedToken.start,
+          end: expectedToken.end,
+        },
+
+        typedPosition: {
+          start: typedToken.start,
+          end: typedToken.end,
+        },
+
+        characterComparison,
       });
+
+      addCharacterMetrics(characterComparison);
 
       i -= 1;
       j -= 1;
@@ -310,8 +513,13 @@ function compareWords(expected, typed) {
       missingWords += 1;
 
       missingErrors.push({
-        index: i,
-        word: expectedWords[i - 1],
+        index: expectedToken.index,
+        word: expectedToken.word,
+
+        expectedPosition: {
+          start: expectedToken.start,
+          end: expectedToken.end,
+        },
       });
 
       i -= 1;
@@ -319,19 +527,19 @@ function compareWords(expected, typed) {
       extraWords += 1;
 
       extraErrors.push({
-        index: j,
-        word: typedWords[j - 1],
+        index: typedToken.index,
+        word: typedToken.word,
+
+        typedPosition: {
+          start: typedToken.start,
+          end: typedToken.end,
+        },
       });
 
       j -= 1;
     }
   }
 
-  /*
-   * Backtracking happens from the end of the text,
-   * therefore reverse the error arrays so indexes
-   * are returned in natural reading order.
-   */
   incorrectErrors.reverse();
   missingErrors.reverse();
   extraErrors.reverse();
@@ -339,10 +547,13 @@ function compareWords(expected, typed) {
   const result = {
     expectedWords: expectedCount,
     typedWords: typedCount,
+
     correctWords,
     incorrectWords,
     missingWords,
     extraWords,
+
+    characterMetrics,
 
     errors: {
       incorrect: incorrectErrors,
@@ -351,9 +562,6 @@ function compareWords(expected, typed) {
     },
   };
 
-  /*
-   * Internal invariant check.
-   */
   if (!validateWordCounts(result)) {
     throw new Error("WORD core engine produced inconsistent word counts");
   }
@@ -409,23 +617,13 @@ function normalizeElapsedSeconds(elapsedSeconds) {
 }
 
 /**
- * Calculate one minute/interval performance point.
+ * Calculate one performance interval from cumulative snapshots.
  *
- * The snapshots must contain cumulative typed text:
- *
+ * Snapshots:
  * [
- *   {
- *     elapsedSeconds: 60,
- *     typedText: "..."
- *   },
- *   {
- *     elapsedSeconds: 120,
- *     typedText: "..."
- *   }
+ *   { elapsedSeconds: 60, typedText: "..." },
+ *   { elapsedSeconds: 120, typedText: "..." }
  * ]
- *
- * The engine calculates the difference between
- * consecutive snapshots.
  */
 function calculateTimelinePoint({
   expectedText,
@@ -458,13 +656,15 @@ function calculateTimelinePoint({
       ? currentSnapshot.typedText
       : "";
 
-  const previousNormalized = normalize(previousTyped, options);
+  const previousResult = compareWords(
+    normalize(expectedText, options),
+    normalize(previousTyped, options),
+  );
 
-  const currentNormalized = normalize(currentTyped, options);
-
-  const previousResult = compareWords(expectedText, previousNormalized);
-
-  const currentResult = compareWords(expectedText, currentNormalized);
+  const currentResult = compareWords(
+    normalize(expectedText, options),
+    normalize(currentTyped, options),
+  );
 
   const intervalMinutes = intervalSeconds / 60;
 
@@ -488,14 +688,12 @@ function calculateTimelinePoint({
   const correctWpm =
     intervalMinutes > 0 ? correctWordsDelta / intervalMinutes : 0;
 
-  let accuracy = 0;
-
-  if (typedWordsDelta > 0) {
-    accuracy = (correctWordsDelta / typedWordsDelta) * 100;
-  }
+  const accuracy =
+    typedWordsDelta > 0 ? (correctWordsDelta / typedWordsDelta) * 100 : 0;
 
   return {
     minute,
+
     startSeconds: round(previousElapsed, 3),
     endSeconds: round(currentElapsed, 3),
     intervalSeconds: round(intervalSeconds, 3),
@@ -512,50 +710,20 @@ function calculateTimelinePoint({
 
 /**
  * Calculate optional performance timeline.
- *
- * Input:
- *
- * performanceTimeline: [
- *   {
- *     elapsedSeconds: 60,
- *     typedText: "..."
- *   },
- *   {
- *     elapsedSeconds: 120,
- *     typedText: "..."
- *   }
- * ]
- *
- * Output:
- *
- * [
- *   {
- *     minute: 1,
- *     grossWpm: 32.4,
- *     correctWpm: 30.8,
- *     accuracy: 95.1
- *   }
- * ]
- *
- * This is optional so existing application flow
- * remains compatible.
  */
 function calculatePerformanceTimeline({
   expectedText,
   performanceTimeline,
   options = {},
 }) {
-  if (!Array.isArray(performanceTimeline)) {
-    return [];
-  }
-
-  if (performanceTimeline.length === 0) {
+  if (!Array.isArray(performanceTimeline) || performanceTimeline.length === 0) {
     return [];
   }
 
   const sortedSnapshots = performanceTimeline
     .map((snapshot) => ({
       elapsedSeconds: Number(snapshot?.elapsedSeconds),
+
       typedText:
         typeof snapshot?.typedText === "string" ? snapshot.typedText : "",
     }))
@@ -592,6 +760,101 @@ function calculatePerformanceTimeline({
   }
 
   return result;
+}
+
+/**
+ * Validate character comparison evidence.
+ */
+function validateCharacterComparison(comparison) {
+  if (!comparison || typeof comparison !== "object") {
+    return false;
+  }
+
+  const fields = [
+    "expectedCharacters",
+    "typedCharacters",
+    "matchedCharacters",
+    "substitutionCount",
+    "missingCharacterCount",
+    "extraCharacterCount",
+    "editDistance",
+  ];
+
+  for (const field of fields) {
+    if (!Number.isInteger(comparison[field]) || comparison[field] < 0) {
+      return false;
+    }
+  }
+
+  if (!Array.isArray(comparison.errors)) {
+    return false;
+  }
+
+  if (
+    comparison.expectedCharacters !==
+    comparison.matchedCharacters +
+      comparison.substitutionCount +
+      comparison.missingCharacterCount
+  ) {
+    return false;
+  }
+
+  if (
+    comparison.typedCharacters !==
+    comparison.matchedCharacters +
+      comparison.substitutionCount +
+      comparison.extraCharacterCount
+  ) {
+    return false;
+  }
+
+  if (
+    comparison.editDistance !==
+    comparison.substitutionCount +
+      comparison.missingCharacterCount +
+      comparison.extraCharacterCount
+  ) {
+    return false;
+  }
+
+  return comparison.errors.every((error) => {
+    if (!error || typeof error !== "object") {
+      return false;
+    }
+
+    if (error.type === CHARACTER_ERROR_TYPES.SUBSTITUTION) {
+      return (
+        typeof error.expected === "string" &&
+        typeof error.typed === "string" &&
+        Number.isInteger(error.expectedIndex) &&
+        error.expectedIndex > 0 &&
+        Number.isInteger(error.typedIndex) &&
+        error.typedIndex > 0
+      );
+    }
+
+    if (error.type === CHARACTER_ERROR_TYPES.MISSING) {
+      return (
+        typeof error.expected === "string" &&
+        error.typed === null &&
+        Number.isInteger(error.expectedIndex) &&
+        error.expectedIndex > 0 &&
+        error.typedIndex === null
+      );
+    }
+
+    if (error.type === CHARACTER_ERROR_TYPES.EXTRA) {
+      return (
+        error.expected === null &&
+        typeof error.typed === "string" &&
+        error.expectedIndex === null &&
+        Number.isInteger(error.typedIndex) &&
+        error.typedIndex > 0
+      );
+    }
+
+    return false;
+  });
 }
 
 /**
@@ -640,9 +903,11 @@ function calculateWordResult({
   let accuracy = 0;
 
   if (counts.expectedWords > 0) {
-    accuracy = (counts.correctWords / counts.expectedWords) * 100;
-
-    accuracy = clamp(accuracy, 0, 100);
+    accuracy = clamp(
+      (counts.correctWords / counts.expectedWords) * 100,
+      0,
+      100,
+    );
   }
 
   const grossWpm = elapsedMinutes > 0 ? counts.typedWords / elapsedMinutes : 0;
@@ -652,38 +917,27 @@ function calculateWordResult({
 
   const result = {
     expectedWords: counts.expectedWords,
-
     typedWords: counts.typedWords,
 
     correctWords: counts.correctWords,
-
     incorrectWords: counts.incorrectWords,
-
     missingWords: counts.missingWords,
-
     extraWords: counts.extraWords,
 
-    /*
-     * Only error information is returned.
-     * Correct words are NOT returned individually.
-     */
+    // Raw character evidence only.
+    // No full/half mistake classification happens here.
+    characterMetrics: counts.characterMetrics,
+
+    // Existing error arrays are retained.
+    // Additional position and characterComparison fields are included.
     errors: counts.errors,
 
     accuracy: round(clamp(accuracy, 0, 100)),
-
     grossWpm: round(Math.max(0, grossWpm)),
-
     correctWpm: round(Math.max(0, correctWpm)),
-
     elapsedSeconds: validElapsedSeconds,
   };
 
-  /*
-   * Optional timeline.
-   *
-   * Existing callers that do not provide
-   * performanceTimeline receive no timeline.
-   */
   if (Array.isArray(performanceTimeline)) {
     result.performanceTimeline = calculatePerformanceTimeline({
       expectedText: normalizedExpected,
@@ -692,9 +946,6 @@ function calculateWordResult({
     });
   }
 
-  /*
-   * Final integrity validation.
-   */
   if (!validateWordResult(result)) {
     throw new Error("WORD core engine produced an invalid result");
   }
@@ -738,41 +989,21 @@ function validateWordResult(result) {
     }
   }
 
-  /*
-   * Accuracy must always be a percentage.
-   */
   if (result.accuracy > 100) {
     return false;
   }
 
-  /*
-   * Core speed values can never be negative.
-   */
-  if (result.grossWpm < 0 || result.correctWpm < 0) {
+  if (
+    result.elapsedSeconds === 0 &&
+    (result.grossWpm !== 0 || result.correctWpm !== 0)
+  ) {
     return false;
   }
 
-  /*
-   * Count invariants.
-   */
-  const expectedCount =
-    result.correctWords + result.incorrectWords + result.missingWords;
-
-  const typedCount =
-    result.correctWords + result.incorrectWords + result.extraWords;
-
-  if (expectedCount !== result.expectedWords) {
+  if (!validateWordCounts(result)) {
     return false;
   }
 
-  if (typedCount !== result.typedWords) {
-    return false;
-  }
-
-  /*
-   * Error arrays must exist and contain
-   * only the allowed error structures.
-   */
   if (
     !result.errors ||
     !Array.isArray(result.errors.incorrect) ||
@@ -782,88 +1013,71 @@ function validateWordResult(result) {
     return false;
   }
 
-  /*
-   * Error counts must match error arrays.
-   */
-  if (result.errors.incorrect.length !== result.incorrectWords) {
-    return false;
-  }
-
-  if (result.errors.missing.length !== result.missingWords) {
-    return false;
-  }
-
-  if (result.errors.extra.length !== result.extraWords) {
-    return false;
-  }
-
-  /*
-   * Validate incorrect errors.
-   */
-  for (const error of result.errors.incorrect) {
-    if (
-      !Number.isInteger(error.index) ||
-      error.index < 1 ||
-      typeof error.expected !== "string" ||
-      typeof error.typed !== "string"
-    ) {
-      return false;
-    }
-  }
-
-  /*
-   * Validate missing errors.
-   */
-  for (const error of result.errors.missing) {
-    if (
-      !Number.isInteger(error.index) ||
-      error.index < 1 ||
-      typeof error.word !== "string"
-    ) {
-      return false;
-    }
-  }
-
-  /*
-   * Validate extra errors.
-   */
-  for (const error of result.errors.extra) {
-    if (
-      !Number.isInteger(error.index) ||
-      error.index < 1 ||
-      typeof error.word !== "string"
-    ) {
-      return false;
-    }
-  }
-
-  /*
-   * If no elapsed time exists,
-   * speed must be zero.
-   */
   if (
-    result.elapsedSeconds === 0 &&
-    (result.grossWpm !== 0 || result.correctWpm !== 0)
+    result.errors.incorrect.length !== result.incorrectWords ||
+    result.errors.missing.length !== result.missingWords ||
+    result.errors.extra.length !== result.extraWords
   ) {
     return false;
   }
 
-  /*
-   * Optional performance timeline validation.
-   */
+  // Validate incorrect word errors.
+  for (const error of result.errors.incorrect) {
+    if (
+      !Number.isInteger(error.index) ||
+      error.index < 1 ||
+      !Number.isInteger(error.typedIndex) ||
+      error.typedIndex < 1 ||
+      typeof error.expected !== "string" ||
+      typeof error.typed !== "string" ||
+      !validateTextPosition(error.expectedPosition) ||
+      !validateTextPosition(error.typedPosition) ||
+      !validateCharacterComparison(error.characterComparison)
+    ) {
+      return false;
+    }
+  }
+
+  // Validate missing word errors.
+  for (const error of result.errors.missing) {
+    if (
+      !Number.isInteger(error.index) ||
+      error.index < 1 ||
+      typeof error.word !== "string" ||
+      !validateTextPosition(error.expectedPosition)
+    ) {
+      return false;
+    }
+  }
+
+  // Validate extra word errors.
+  for (const error of result.errors.extra) {
+    if (
+      !Number.isInteger(error.index) ||
+      error.index < 1 ||
+      typeof error.word !== "string" ||
+      !validateTextPosition(error.typedPosition)
+    ) {
+      return false;
+    }
+  }
+
+  if (!validateAggregateCharacterMetrics(result.characterMetrics)) {
+    return false;
+  }
+
+  // Validate optional timeline.
   if (result.performanceTimeline !== undefined) {
     if (!Array.isArray(result.performanceTimeline)) {
       return false;
     }
 
-    for (let i = 0; i < result.performanceTimeline.length; i += 1) {
-      const point = result.performanceTimeline[i];
-
+    for (const point of result.performanceTimeline) {
       if (!Number.isInteger(point.minute) || point.minute < 1) {
         return false;
       }
 
-      const timelineNumericFields = [
+      const fields = [
         "startSeconds",
         "endSeconds",
         "intervalSeconds",
@@ -875,7 +1089,7 @@ function validateWordResult(result) {
         "accuracy",
       ];
 
-      for (const field of timelineNumericFields) {
+      for (const field of fields) {
         if (!Number.isFinite(point[field]) || point[field] < 0) {
           return false;
         }
@@ -894,14 +1108,73 @@ function validateWordResult(result) {
   return true;
 }
 
+/**
+ * Validate text position.
+ */
+function validateTextPosition(position) {
+  return (
+    position !== null &&
+    typeof position === "object" &&
+    Number.isInteger(position.start) &&
+    position.start >= 0 &&
+    Number.isInteger(position.end) &&
+    position.end >= position.start
+  );
+}
+
+/**
+ * Validate aggregate character metrics.
+ */
+function validateAggregateCharacterMetrics(metrics) {
+  if (!metrics || typeof metrics !== "object") {
+    return false;
+  }
+
+  const fields = [
+    "comparedWords",
+    "expectedCharacters",
+    "typedCharacters",
+    "matchedCharacters",
+    "substitutionCount",
+    "missingCharacterCount",
+    "extraCharacterCount",
+    "editDistance",
+  ];
+
+  for (const field of fields) {
+    if (!Number.isInteger(metrics[field]) || metrics[field] < 0) {
+      return false;
+    }
+  }
+
+  return (
+    metrics.expectedCharacters ===
+      metrics.matchedCharacters +
+        metrics.substitutionCount +
+        metrics.missingCharacterCount &&
+    metrics.typedCharacters ===
+      metrics.matchedCharacters +
+        metrics.substitutionCount +
+        metrics.extraCharacterCount &&
+    metrics.editDistance ===
+      metrics.substitutionCount +
+        metrics.missingCharacterCount +
+        metrics.extraCharacterCount
+  );
+}
+
 export {
   CORE_WORD_ENGINE_VERSION,
   DEFAULT_OPTIONS,
+  CHARACTER_ERROR_TYPES,
   calculateWordResult,
   calculatePerformanceTimeline,
   validateWordResult,
   validateWordCounts,
+  validateCharacterComparison,
   normalize,
   words,
+  tokenizeWords,
   compareWords,
+  compareWordCharacters,
 };

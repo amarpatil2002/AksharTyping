@@ -348,7 +348,12 @@ function calculateCoreResultByType({
  * =========================================================
  */
 
-function calculateExamResult({ engineId, coreResult, elapsedSeconds }) {
+function calculateExamResult({
+  engineId,
+  coreResult,
+  elapsedSeconds,
+  categoryGroup,
+}) {
   if (typeof engineId !== "string" || !engineId.trim()) {
     throw new Error("engineId is required");
   }
@@ -400,6 +405,7 @@ function calculateExamResult({ engineId, coreResult, elapsedSeconds }) {
       engineId,
       coreResult: examEngineInput,
       elapsedSeconds,
+      candidateData: categoryGroup == null ? null : { categoryGroup },
     });
   }
 

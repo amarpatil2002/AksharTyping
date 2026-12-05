@@ -1,31 +1,8 @@
-"use strict";
-
 import { TYPING_EXAM_IDS } from "../../config/examIds.js";
 
-/**
- * SSC CHSL LDC/JSA Typing Engine
- *
- * This engine is responsible only for SSC CHSL-specific evaluation.
- *
- * Core typing calculations remain in the generic core engine.
- *
- * SSC CHSL LDC/JSA:
- * - English: 35 WPM
- * - Hindi: 30 WPM
- * - Duration: 10 minutes
- * - Typing test is qualifying
- * - No marks are awarded for the typing test
- * - No marks-based negative marking
- *
- * Practice/default evaluation:
- * - 7% maximum error percentage
- *
- * Official published thresholds:
- * - UR: 7%
- * - Other applicable categories: 10%
- *
- * Category is intentionally NOT required from the student.
- */
+// --------------------------------------------------
+// SSC CHSL LDC / JSA EXAM POLICIES
+// --------------------------------------------------
 
 const SSC_CHSL_ENGINES = Object.freeze({
   [TYPING_EXAM_IDS.SSC_CHSL_LDC_JSA_ENGLISH]: {
@@ -45,17 +22,8 @@ const SSC_CHSL_ENGINES = Object.freeze({
       requiredWpm: 35,
       requiredKdpH: 10500,
 
-      /*
-       * Generic practice/default threshold.
-       * We use the strictest published threshold so that
-       * the simulator does not require category information.
-       */
       errorLimitPercentage: 7,
 
-      /*
-       * Kept for future official/category-aware evaluation.
-       * Not required in the normal student flow.
-       */
       officialErrorLimits: Object.freeze({
         UR: 7,
         OTHER: 10,
@@ -89,14 +57,8 @@ const SSC_CHSL_ENGINES = Object.freeze({
       requiredWpm: 30,
       requiredKdpH: 9000,
 
-      /*
-       * Generic practice/default threshold.
-       */
       errorLimitPercentage: 7,
 
-      /*
-       * Kept for future official/category-aware evaluation.
-       */
       officialErrorLimits: Object.freeze({
         UR: 7,
         OTHER: 10,
@@ -116,6 +78,20 @@ const SSC_CHSL_ENGINES = Object.freeze({
   },
 });
 
+// --------------------------------------------------
+// HELPERS
+// --------------------------------------------------
+
+function round(value, precision = 2) {
+  if (!Number.isFinite(value)) return 0;
+
+  const factor = 10 ** precision;
+
+  return Number(
+    (Math.round((value + Number.EPSILON) * factor) / factor).toFixed(precision),
+  );
+}
+
 function getSscChslEngine(engineId) {
   const exam = SSC_CHSL_ENGINES[engineId];
 
@@ -126,35 +102,28 @@ function getSscChslEngine(engineId) {
   return exam;
 }
 
-/**
- * Safely obtains the WORD core result.
- *
- * Supports both:
- *
- * coreResult.word
- *
- * and direct word result.
- */
 function getWordResult(coreResult) {
-  const wordResult = coreResult?.word ?? coreResult;
+  if (!coreResult || typeof coreResult !== "object") {
+    throw new TypeError("coreResult is required");
+  }
 
-  if (!wordResult || typeof wordResult !== "object") {
-    throw new Error("Valid WORD core result is required");
+  const wordResult = coreResult.word ?? coreResult.hybrid?.word ?? coreResult;
+
+  if (
+    !wordResult ||
+    typeof wordResult !== "object" ||
+    Array.isArray(wordResult)
+  ) {
+    throw new TypeError("Valid WORD core result is required");
   }
 
   return wordResult;
 }
 
-/**
- * Calculate SSC typing error percentage.
- *
- * Current generic core result provides:
- * - incorrect
- * - missing
- * - extra
- *
- * Correct words are intentionally not returned individually.
- */
+// --------------------------------------------------
+// ERROR CALCULATION
+// --------------------------------------------------
+
 function calculateSscErrorPercentage(wordResult, decimalPlaces = 2) {
   const errors = wordResult.errors ?? {};
 
@@ -170,48 +139,45 @@ function calculateSscErrorPercentage(wordResult, decimalPlaces = 2) {
 
   const totalMistakes = incorrectErrors + missingErrors + extraErrors;
 
-  const typedWords = Math.max(0, Number(wordResult.typedWords) || 0);
+  const typedWords = Number(wordResult.typedWords);
+
+  if (!Number.isInteger(typedWords) || typedWords < 0) {
+    throw new Error("Invalid typedWords in core result");
+  }
 
   if (typedWords === 0) {
     return 0;
   }
 
-  const errorPercentage = (totalMistakes / typedWords) * 100;
-
-  return Number(errorPercentage.toFixed(decimalPlaces));
+  return round((totalMistakes / typedWords) * 100, decimalPlaces);
 }
 
-/**
- * Calculate SSC CHSL LDC/JSA result.
- *
- * This does NOT calculate marks.
- *
- * The typing test is a qualifying test:
- *
- * speedQualified && errorQualified
- *                ↓
- *             PASS
- */
-function calculateSscChslResult({ engineId, coreResult, elapsedSeconds }) {
-  if (!engineId) {
-    throw new Error("engineId is required");
-  }
+// --------------------------------------------------
+// SPEED ASSESSMENT
+// --------------------------------------------------
 
-  if (!coreResult) {
-    throw new Error("coreResult is required");
-  }
+function calculateSscSpeed(wordResult, exam) {
+  const achievedWpm = Number(wordResult.correctWpm);
 
-  const exam = getSscChslEngine(engineId);
-  const wordResult = getWordResult(coreResult);
+  if (!Number.isFinite(achievedWpm) || achievedWpm < 0) {
+    throw new Error("Invalid correctWpm in core result");
+  }
 
   const requiredWpm = exam.typing.requiredWpm;
 
-  const achievedWpm = Math.max(0, Number(wordResult.correctWpm) || 0);
+  return {
+    value: round(achievedWpm),
+    unit: "WPM",
+    required: requiredWpm,
+    passed: achievedWpm >= requiredWpm,
+  };
+}
 
-  const grossWpm = Math.max(0, Number(wordResult.grossWpm) || 0);
+// --------------------------------------------------
+// ERROR ASSESSMENT
+// --------------------------------------------------
 
-  const typedWords = Math.max(0, Number(wordResult.typedWords) || 0);
-
+function calculateSscErrors(wordResult, exam) {
   const errorPercentage = calculateSscErrorPercentage(
     wordResult,
     exam.typing.errorDecimalPlaces,
@@ -219,48 +185,138 @@ function calculateSscChslResult({ engineId, coreResult, elapsedSeconds }) {
 
   const allowedErrorPercentage = exam.typing.errorLimitPercentage;
 
-  const speedQualified = achievedWpm >= requiredWpm;
+  return {
+    percentage: errorPercentage,
+    allowedPercentage: allowedErrorPercentage,
+    passed: errorPercentage <= allowedErrorPercentage,
+  };
+}
 
-  const errorQualified = errorPercentage <= allowedErrorPercentage;
+// --------------------------------------------------
+// QUALIFICATION
+// --------------------------------------------------
 
-  const qualified = speedQualified && errorQualified;
+function calculateSscQualification(speed, errors) {
+  const passed = speed.passed && errors.passed;
+
+  const reasons = [];
+
+  if (!speed.passed) {
+    reasons.push("MINIMUM_TYPING_SPEED_NOT_MET");
+  }
+
+  if (!errors.passed) {
+    reasons.push("ERROR_LIMIT_EXCEEDED");
+  }
+
+  if (passed) {
+    reasons.push("TYPING_TEST_QUALIFIED");
+  }
+
+  return {
+    type: "SPEED_AND_ERROR_LIMIT",
+
+    speedPassed: speed.passed,
+    errorPassed: errors.passed,
+
+    passed,
+    status: passed ? "QUALIFIED" : "NOT_QUALIFIED",
+
+    reasons,
+  };
+}
+
+// --------------------------------------------------
+// MAIN SSC CHSL RESULT ENGINE
+// --------------------------------------------------
+
+function calculateSscChslResult({ engineId, coreResult, elapsedSeconds }) {
+  if (!engineId) {
+    throw new TypeError("engineId is required");
+  }
+
+  const exam = getSscChslEngine(engineId);
+  const wordResult = getWordResult(coreResult);
+
+  const speed = calculateSscSpeed(wordResult, exam);
+
+  const errors = calculateSscErrors(wordResult, exam);
+
+  const qualification = calculateSscQualification(speed, errors);
+
+  const elapsed = Number(elapsedSeconds);
 
   const effectiveElapsedSeconds =
-    Number.isFinite(Number(elapsedSeconds)) && Number(elapsedSeconds) >= 0
-      ? Number(elapsedSeconds)
+    Number.isFinite(elapsed) && elapsed >= 0
+      ? round(elapsed, 3)
       : exam.durationSeconds;
 
   return {
-    qualified,
+    // Exam identity.
+    engineId,
 
-    status: qualified ? "PASS" : "FAIL",
+    authority: exam.authority,
+    exam: exam.exam,
+    post: exam.post,
 
-    /*
-     * SSC CHSL LDC/JSA typing is qualifying.
-     * It does not contribute marks to merit.
-     */
+    language: exam.language,
+    examType: exam.examType,
+
+    tier: exam.tier,
+    section: exam.section,
+
+    // Assessment type.
+    assessmentType: "QUALIFYING_ONLY",
+    calculationAvailable: true,
+
+    // No marks are awarded.
     marks: null,
-    maximumMarks: null,
-    percentage: null,
 
-    requiredWpm,
-    achievedWpm,
-    grossWpm,
+    // Speed assessment.
+    speed,
 
-    typedWords,
+    // Error assessment.
+    errors,
 
-    errorPercentage,
-    allowedErrorPercentage,
+    // Final qualification.
+    qualification,
 
-    speedQualified,
-    errorQualified,
+    // Test configuration.
+    test: {
+      durationSeconds: exam.durationSeconds,
+      elapsedSeconds: effectiveElapsedSeconds,
+      qualifying: exam.typing.qualifying,
+      marksAddedToMerit: exam.typing.marksAddedToMerit,
+    },
 
-    durationSeconds: effectiveElapsedSeconds,
+    // Verification.
+    verification: {
+      officialCalculationAvailable: false,
+      reason:
+        "The configured default error threshold is used for application evaluation. Official category-specific evaluation has not been performed.",
+    },
 
-    qualifying: true,
-    marksAddedToMerit: false,
+    // Calculation metadata.
+    calculation: {
+      applicationCalculationAvailable: true,
+      officialCalculationAvailable: false,
+
+      formulaType: "SPEED_AND_ERROR_LIMIT",
+
+      expression:
+        "correctWpm >= requiredWpm AND errorPercentage <= allowedErrorPercentage",
+
+      calculatedAt: new Date(),
+    },
+
+    // Official reference.
+    officialSource: exam.officialSource,
   };
 }
+
+// --------------------------------------------------
+// ENGINE REGISTRY
+// --------------------------------------------------
 
 function hasSscChslEngine(engineId) {
   return Boolean(SSC_CHSL_ENGINES[engineId]);

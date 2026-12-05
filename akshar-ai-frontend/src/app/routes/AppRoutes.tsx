@@ -90,6 +90,14 @@ const TypingWorkspacePage = lazy(() =>
   })),
 );
 
+const TypingResultPage = lazy(() =>
+  import("../../features/typing-exam/pages/TypingResultPage").then((m) => ({
+    default: m.TypingResultPage,
+  })),
+);
+
+// -------------------- Practice --------------------
+
 const PracticePage = lazy(
   () => import("../../features/practice/pages/PracticePage"),
 );
@@ -147,16 +155,6 @@ export function AppRoutes() {
     <Routes>
       {/* ==================================================
           1. PUBLIC ROUTES
-
-          Accessible to guests and authenticated users.
-
-          PublicLayout:
-          - Navbar
-          - Common website layout
-
-          TypingWorkspaceLayout:
-          - Distraction-free typing interface
-          - No regular website Navbar
       ================================================== */}
 
       <Route element={<PublicLayout />}>
@@ -200,6 +198,7 @@ export function AppRoutes() {
           }
         />
 
+        {/* Practice */}
         <Route
           path={ROUTES.practice}
           element={
@@ -208,12 +207,17 @@ export function AppRoutes() {
             </Lazy>
           }
         />
-
-        {/* ADD FUTURE PUBLIC WEBSITE ROUTES HERE */}
       </Route>
 
-      {/* Typing workspace is also public, but uses its own layout. */}
+      {/* ==================================================
+          2. PUBLIC WORKSPACE ROUTES
+
+          Accessible to guests and authenticated users.
+          Uses the distraction-free workspace layout.
+      ================================================== */}
+
       <Route element={<TypingWorkspaceLayout />}>
+        {/* Practice workspace */}
         <Route
           path={ROUTES.practiceWorkspace}
           element={
@@ -222,6 +226,8 @@ export function AppRoutes() {
             </Lazy>
           }
         />
+
+        {/* Typing workspace */}
         <Route
           path={ROUTES.typingWorkspace}
           element={
@@ -231,19 +237,19 @@ export function AppRoutes() {
           }
         />
 
-        {/* ADD FUTURE PUBLIC WORKSPACE ROUTES HERE */}
+        {/* Typing exam result */}
+        <Route
+          path={ROUTES.typingResult}
+          element={
+            <Lazy>
+              <TypingResultPage />
+            </Lazy>
+          }
+        />
       </Route>
 
       {/* ==================================================
-          2. AUTHENTICATION ROUTES
-
-          Only unauthenticated users.
-
-          PublicRoute:
-          - Redirects authenticated users away from auth pages.
-
-          AuthRouteLayout:
-          - Your existing AuthLayout design.
+          3. AUTHENTICATION ROUTES
       ================================================== */}
 
       <Route element={<PublicRoute />}>
@@ -292,22 +298,11 @@ export function AppRoutes() {
               </Lazy>
             }
           />
-
-          {/* ADD FUTURE AUTHENTICATION ROUTES HERE */}
         </Route>
       </Route>
 
       {/* ==================================================
-          3. PROTECTED ROUTES
-
-          Only authenticated users.
-
-          ProtectedRoute:
-          - Checks authentication.
-
-          AppLayout:
-          - Navbar
-          - Authenticated application layout.
+          4. PROTECTED ROUTES
       ================================================== */}
 
       <Route element={<ProtectedRoute />}>
@@ -351,12 +346,13 @@ export function AppRoutes() {
               </Lazy>
             }
           />
-
-          {/* ADD FUTURE PROTECTED ROUTES HERE */}
         </Route>
       </Route>
 
-      {/* NOT FOUND */}
+      {/* ==================================================
+          5. NOT FOUND
+      ================================================== */}
+
       <Route
         path="*"
         element={

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -48,6 +48,7 @@ export function PassageSelectionPage() {
   const exam = exams?.find((item) => item._id === examId);
   const isAuthenticated = Boolean(getAccessToken());
 
+  // Filter passages by search and access type.
   const filteredPassages = useMemo(() => {
     return (passages ?? []).filter((passage) => {
       const matchesSearch = passage.title
@@ -90,6 +91,8 @@ export function PassageSelectionPage() {
     setStartError(null);
 
     try {
+      // Category and other candidate-specific information
+      // are determined and validated by the server.
       const payload = {
         examId,
         passageId: passage._id,
@@ -114,6 +117,7 @@ export function PassageSelectionPage() {
           attemptId: result.attemptId,
           durationSeconds: result.durationSeconds,
           startedAt: result.startedAt,
+          categoryGroup: result.categoryGroup,
         },
       });
     } catch (error) {
@@ -187,46 +191,6 @@ export function PassageSelectionPage() {
           </div>
         )}
 
-        {/* Filters and search */}
-        <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap gap-2">
-            <FilterButton
-              active={filter === "ALL"}
-              onClick={() => setFilter("ALL")}
-            >
-              All Passages
-              <span>{passages?.length ?? 0}</span>
-            </FilterButton>
-
-            <FilterButton
-              active={filter === "DEMO"}
-              onClick={() => setFilter("DEMO")}
-            >
-              Demo
-              <span>{demoCount}</span>
-            </FilterButton>
-
-            <FilterButton
-              active={filter === "LOGIN_REQUIRED"}
-              onClick={() => setFilter("LOGIN_REQUIRED")}
-            >
-              Login Required
-              <span>{lockedCount}</span>
-            </FilterButton>
-          </div>
-
-          <div className="relative w-full sm:max-w-xs">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search passages..."
-              className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            />
-          </div>
-        </div>
-
         {/* Start API error */}
         {startError && (
           <div
@@ -253,6 +217,47 @@ export function PassageSelectionPage() {
 
         {!loading && !error && (
           <>
+            {/* Filters and search */}
+            <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap gap-2">
+                <FilterButton
+                  active={filter === "ALL"}
+                  onClick={() => setFilter("ALL")}
+                >
+                  All Passages
+                  <span>{passages?.length ?? 0}</span>
+                </FilterButton>
+
+                <FilterButton
+                  active={filter === "DEMO"}
+                  onClick={() => setFilter("DEMO")}
+                >
+                  Demo
+                  <span>{demoCount}</span>
+                </FilterButton>
+
+                <FilterButton
+                  active={filter === "LOGIN_REQUIRED"}
+                  onClick={() => setFilter("LOGIN_REQUIRED")}
+                >
+                  Login Required
+                  <span>{lockedCount}</span>
+                </FilterButton>
+              </div>
+
+              <div className="relative w-full sm:max-w-xs">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Search passages..."
+                  className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+            </div>
+
+            {/* Available passages */}
             <div className="mb-3 mt-5 flex items-center justify-between">
               <p className="text-sm font-bold text-slate-700">
                 Available Passages
@@ -366,6 +371,7 @@ export function PassageSelectionPage() {
               })}
             </div>
 
+            {/* Empty state */}
             {filteredPassages.length === 0 && (
               <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
                 <Search className="mx-auto h-8 w-8 text-slate-300" />
@@ -398,6 +404,10 @@ export function PassageSelectionPage() {
   );
 }
 
+// ======================================================
+// SMALL UI COMPONENTS
+// ======================================================
+
 function Stat({ value, label }: { value: string; label: string }) {
   return (
     <div className="min-w-[76px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-center">
@@ -407,7 +417,7 @@ function Stat({ value, label }: { value: string; label: string }) {
   );
 }
 
-function InfoBadge({ icon, label }: { icon?: React.ReactNode; label: string }) {
+function InfoBadge({ icon, label }: { icon?: ReactNode; label: string }) {
   return (
     <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-600">
       {icon}
@@ -421,7 +431,7 @@ function FilterButton({
   active,
   onClick,
 }: {
-  children: React.ReactNode;
+  children: ReactNode;
   active: boolean;
   onClick: () => void;
 }) {

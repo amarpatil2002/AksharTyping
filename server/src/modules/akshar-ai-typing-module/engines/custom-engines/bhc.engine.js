@@ -1,156 +1,60 @@
-"use strict";
-
-import { calculatePolicyMarks } from "../marks.js";
 import { TYPING_EXAM_IDS } from "../../config/examIds.js";
 
 const BHC_EXAMS = Object.freeze({
-  [TYPING_EXAM_IDS.BHC_CLERK_ENGLISH]: {
+  [TYPING_EXAM_IDS.BHC_JUNIOR_CLERK_ENGLISH]: {
     authority: "BOMBAY_HIGH_COURT",
-
     exam: "Bombay High Court Clerk",
-
     post: "Clerk",
-
     language: "english",
-
     examType: "WORD",
-
     status: "PARTIALLY_VERIFIED",
-
     durationSeconds: 600,
-
-    target: {
-      unit: "WPM",
-      minimum: 40,
-    },
-
-    counting: {
-      wordMethod: "SPACE_SEPARATED",
-      caseSensitive: false,
-      punctuationSensitive: true,
-    },
-
-    qualification: {
-      type: "MINIMUM_SPEED_AND_PASSING_MARKS",
-      minimumWpm: 40,
-      minimumPassingMarks: 10,
-    },
-
-    /*
-     * Application scoring only.
-     *
-     * This formula is NOT claimed to be the official
-     * Bombay High Court marks formula.
-     */
-    marks: {
-      enabled: true,
-      maximum: 20,
-
-      formulaType: "ACCURACY_PROPORTIONAL",
-
-      formula: {
-        expression: "(accuracy / 100) * maximumMarks",
-      },
-    },
-
-    formula: {
-      /*
-       * false = official BHC marks formula is not verified.
-       */
-      officialEnabled: false,
-
-      grossWpm: "typedWords / timeMinutes",
-
-      netWpm: "coreResult.correctWpm",
-
-      accuracy: "coreResult.accuracy",
-
-      marks: "(coreResult.accuracy / 100) * maximumMarks",
-
-      qualification:
-        "correctWpm >= minimumWpm AND marksObtained >= minimumPassingMarks",
-    },
-
-    officialSource: {
-      url: "https://bombayhighcourt.gov.in/",
-    },
-
-    verificationNote:
-      "Application scoring is proportional accuracy out of 20. This is not treated as the official BHC marks formula until verified.",
+    minimumWpm: 40,
+    minimumPassingMarks: 10,
+    maximumMarks: 20,
   },
 
-  [TYPING_EXAM_IDS.BHC_CLERK_MARATHI]: {
+  [TYPING_EXAM_IDS.BHC_JUNIOR_CLERK_MARATHI]: {
     authority: "BOMBAY_HIGH_COURT",
-
     exam: "Bombay High Court Clerk",
-
     post: "Clerk",
-
     language: "marathi",
-
     examType: "WORD",
-
     status: "PARTIALLY_VERIFIED",
-
     durationSeconds: 600,
-
-    target: {
-      unit: "WPM",
-      minimum: 30,
-    },
-
-    counting: {
-      wordMethod: "SPACE_SEPARATED",
-      caseSensitive: false,
-      punctuationSensitive: true,
-    },
-
-    qualification: {
-      type: "MINIMUM_SPEED_AND_PASSING_MARKS",
-      minimumWpm: 30,
-      minimumPassingMarks: 10,
-    },
-
-    /*
-     * Application scoring only.
-     *
-     * This formula is NOT claimed to be the official
-     * Bombay High Court marks formula.
-     */
-    marks: {
-      enabled: true,
-      maximum: 20,
-
-      formulaType: "ACCURACY_PROPORTIONAL",
-
-      formula: {
-        expression: "(accuracy / 100) * maximumMarks",
-      },
-    },
-
-    formula: {
-      officialEnabled: false,
-
-      grossWpm: "typedWords / timeMinutes",
-
-      netWpm: "coreResult.correctWpm",
-
-      accuracy: "coreResult.accuracy",
-
-      marks: "(coreResult.accuracy / 100) * maximumMarks",
-
-      qualification:
-        "correctWpm >= minimumWpm AND marksObtained >= minimumPassingMarks",
-    },
-
-    officialSource: {
-      url: "https://bombayhighcourt.gov.in/",
-    },
-
-    verificationNote:
-      "Application scoring is proportional accuracy out of 20. This is not treated as the official BHC marks formula until verified.",
+    minimumWpm: 30,
+    minimumPassingMarks: 10,
+    maximumMarks: 20,
   },
 });
+
+// --------------------------------------------------
+// HELPERS
+// --------------------------------------------------
+
+function round(value, precision = 2) {
+  if (!Number.isFinite(value)) return 0;
+
+  const factor = 10 ** precision;
+
+  return Number(
+    (Math.round((value + Number.EPSILON) * factor) / factor).toFixed(precision),
+  );
+}
+
+function getWordCoreResult(coreResult) {
+  if (!coreResult || typeof coreResult !== "object") {
+    throw new TypeError("coreResult is required");
+  }
+
+  const word = coreResult.word ?? coreResult.hybrid?.word ?? coreResult;
+
+  if (!word || typeof word !== "object" || Array.isArray(word)) {
+    throw new TypeError("Valid WORD core result is required");
+  }
+
+  return word;
+}
 
 function getBhcPolicy(engineId) {
   const policy = BHC_EXAMS[engineId];
@@ -162,162 +66,175 @@ function getBhcPolicy(engineId) {
   return policy;
 }
 
-function calculateBhcResult({ engineId, coreResult, policy }) {
-  if (!coreResult || typeof coreResult !== "object") {
-    throw new TypeError("coreResult is required for BHC calculation");
-  }
+function validateCoreResult(coreResult) {
+  const word = getWordCoreResult(coreResult);
 
-  const p = policy || getBhcPolicy(engineId);
+  const fields = [
+    "expectedWords",
+    "typedWords",
+    "correctWords",
+    "incorrectWords",
+    "missingWords",
+    "extraWords",
+  ];
 
-  /*
-   * Prevent accidental calculation using a policy
-   * belonging to another BHC engine.
-   */
-  /*
-   * Calculate application marks from the policy.
-   *
-   * The marks utility is responsible for:
-   *   - validating marks configuration
-   *   - calculating maximum marks
-   *   - calculating percentage
-   *   - reporting whether the formula is officially verified
-   */
-  const marks = calculatePolicyMarks(p, () => {
-    if (p.marks?.formulaType === "ACCURACY_PROPORTIONAL") {
-      const accuracy = Number(coreResult.accuracy) || 0;
+  const counts = {};
 
-      const maximumMarks = Number(p.marks.maximum) || 0;
+  for (const field of fields) {
+    const value = Number(word[field]);
 
-      return (accuracy / 100) * maximumMarks;
+    if (!Number.isInteger(value) || value < 0) {
+      throw new Error(`Invalid core result field: ${field}`);
     }
 
-    return null;
-  });
+    counts[field] = value;
+  }
 
-  const correctWpm = Number(coreResult.correctWpm) || 0;
+  if (
+    counts.correctWords + counts.incorrectWords + counts.missingWords !==
+    counts.expectedWords
+  ) {
+    throw new Error("Expected word counts are inconsistent");
+  }
 
-  const minimumWpm = Number(p.qualification?.minimumWpm) || 0;
+  if (
+    counts.correctWords + counts.incorrectWords + counts.extraWords !==
+    counts.typedWords
+  ) {
+    throw new Error("Typed word counts are inconsistent");
+  }
 
-  const minimumPassingMarks = Number(p.qualification?.minimumPassingMarks) || 0;
+  const accuracy = Number(word.accuracy);
+  const correctWpm = Number(word.correctWpm);
 
-  const speedPassed = correctWpm >= minimumWpm;
+  if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 100) {
+    throw new Error("Invalid accuracy");
+  }
 
-  const marksObtained =
-    marks.marksObtained != null && Number.isFinite(Number(marks.marksObtained))
-      ? Number(marks.marksObtained)
-      : null;
+  if (!Number.isFinite(correctWpm) || correctWpm < 0) {
+    throw new Error("Invalid typing speed");
+  }
 
-  const maximumMarks =
-    marks.maximumMarks != null && Number.isFinite(Number(marks.maximumMarks))
-      ? Number(marks.maximumMarks)
-      : null;
+  return {
+    accuracy: round(accuracy),
+    correctWpm: round(correctWpm),
+  };
+}
 
-  const percentage =
-    marks.percentage != null && Number.isFinite(Number(marks.percentage))
-      ? Number(marks.percentage)
-      : null;
+// --------------------------------------------------
+// MARKS
+// --------------------------------------------------
 
-  /*
-   * Marks qualification is only possible when
-   * the application has successfully calculated marks.
-   */
-  const marksPassed =
-    marksObtained !== null ? marksObtained >= minimumPassingMarks : false;
+function calculateBhcMarks(core, policy) {
+  const maximum = policy.maximumMarks;
 
-  /*
-   * BHC application qualification:
-   *
-   *   minimum WPM
-   *   AND
-   *   minimum passing marks
-   *
-   * This is the configured application rule.
-   */
-  const passed = marks.officialCalculationAvailable
-    ? speedPassed && marksPassed
-    : null;
+  const obtained = round((core.accuracy / 100) * maximum);
+
+  return {
+    obtained,
+    maximum,
+    percentage: core.accuracy,
+    minimumPassingMarks: policy.minimumPassingMarks,
+    passed: obtained >= policy.minimumPassingMarks,
+  };
+}
+
+// --------------------------------------------------
+// SPEED
+// --------------------------------------------------
+
+function calculateBhcSpeed(core, policy) {
+  return {
+    value: core.correctWpm,
+    unit: "WPM",
+    required: policy.minimumWpm,
+    passed: core.correctWpm >= policy.minimumWpm,
+  };
+}
+
+// --------------------------------------------------
+// QUALIFICATION
+// --------------------------------------------------
+
+function calculateQualification(speed, marks) {
+  const passed = speed.passed && marks.passed;
+
+  const reasons = [];
+
+  if (!speed.passed) {
+    reasons.push("MINIMUM_SPEED_NOT_MET");
+  }
+
+  if (!marks.passed) {
+    reasons.push("MINIMUM_PASSING_MARKS_NOT_MET");
+  }
+
+  if (passed) {
+    reasons.push("APPLICATION_QUALIFICATION_PASSED");
+  }
+
+  return {
+    passed,
+    status: passed ? "QUALIFIED" : "NOT_QUALIFIED",
+    reasons,
+  };
+}
+
+// --------------------------------------------------
+// MAIN BHC RESULT ENGINE
+// --------------------------------------------------
+
+function calculateBhcResult({ engineId, coreResult }) {
+  if (!engineId) {
+    throw new TypeError("engineId is required");
+  }
+
+  const policy = getBhcPolicy(engineId);
+  const core = validateCoreResult(coreResult);
+
+  const marks = calculateBhcMarks(core, policy);
+  const speed = calculateBhcSpeed(core, policy);
+
+  const qualification = calculateQualification(speed, marks);
 
   return {
     engineId,
 
+    authority: policy.authority,
+    exam: policy.exam,
+    post: policy.post,
+    language: policy.language,
+    examType: policy.examType,
+    policyStatus: policy.status,
 
-    language: p.language,
+    assessmentType: "MARKS_AND_SPEED",
+    calculationAvailable: true,
 
-    examType: p.examType,
+    marks,
+    speed,
+    qualification,
 
-    /*
-     * Core result
-     */
-    expectedWords: coreResult.expectedWords,
+    verification: {
+      officialCalculationAvailable: false,
+      reason:
+        "The official BHC marks calculation formula has not been independently verified.",
+    },
 
-    typedWords: coreResult.typedWords,
-
-    correctWords: coreResult.correctWords,
-
-    incorrectWords: coreResult.incorrectWords,
-
-    missingWords: coreResult.missingWords,
-
-    extraWords: coreResult.extraWords,
-
-    accuracy: coreResult.accuracy,
-
-    grossWpm: coreResult.grossWpm,
-
-    correctWpm: coreResult.correctWpm,
-
-    /*
-     * Exam-specific marks
-     */
-    marksObtained,
-
-    maximumMarks,
-
-    percentage,
-
-    /*
-     * Exam-specific qualification
-     */
-    minimumWpm,
-
-    minimumPassingMarks,
-
-    speedPassed,
-
-    marksPassed,
-
-    passed,
-
-    /*
-     * Official calculation status comes
-     * directly from marks.js.
-     *
-     * With the current policy:
-     *
-     * officialCalculationAvailable = false
-     */
-    officialCalculationAvailable: marks.officialCalculationAvailable,
-
-    officialCalculationReason: marks.officialCalculationReason,
-
-    /*
-     * Audit information.
-     */
     calculation: {
-      formulaType: p.marks?.formulaType ?? null,
-
-      expression: p.marks?.formula?.expression ?? null,
-
-      officialEnabled: p.formula?.officialEnabled === true,
+      applicationCalculationAvailable: true,
+      officialCalculationAvailable: false,
+      scoringBasis: "APPLICATION_ACCURACY_PROPORTIONAL",
+      formulaType: "ACCURACY_PROPORTIONAL",
+      expression: "(accuracy / 100) * maximumMarks",
+      calculatedAt: new Date(),
     },
   };
 }
 
+// --------------------------------------------------
+// ENGINE REGISTRY
+// --------------------------------------------------
+
 const hasBhcExam = (id) => Boolean(BHC_EXAMS[id]);
 
-export {
-  BHC_EXAMS,
-  getBhcPolicy,
-  calculateBhcResult,
-  hasBhcExam,
-};
+export { BHC_EXAMS, getBhcPolicy, calculateBhcResult, hasBhcExam };

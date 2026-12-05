@@ -467,12 +467,6 @@ const calculationSchema = new Schema(
       required: true,
       default: Date.now,
     },
-
-    engineVersion: {
-      type: String,
-      required: true,
-      trim: true,
-    },
   },
   {
     _id: false,
@@ -498,7 +492,86 @@ const calculationSchema = new Schema(
  * percentages, etc. from this data.
  *
  * Do NOT store UI state here.
+ *
+ *
  */
+
+/**
+ * =========================================================
+ * ANALYTICS
+ * =========================================================
+ *
+ * Backend-calculated timeline data for result analytics.
+ * No frontend chart configuration is stored.
+ */
+
+const speedTimelineItemSchema = new Schema(
+  {
+    interval: {
+      type: Number,
+      required: true,
+      min: 1,
+    },
+
+    startSeconds: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    endSeconds: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    wordsTyped: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    grossWpm: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+    cumulativeWords: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+  },
+  {
+    _id: false,
+    strict: true,
+  },
+);
+
+const analyticsSchema = new Schema(
+  {
+    speedTimeline: {
+      type: [speedTimelineItemSchema],
+      default: [],
+    },
+
+    intervalSeconds: {
+      type: Number,
+      default: 5,
+      min: 1,
+    },
+
+    available: {
+      type: Boolean,
+      default: false,
+    },
+  },
+  {
+    _id: false,
+    strict: true,
+  },
+);
+
 const typingResultSchema = new Schema(
   {
     /**
@@ -511,7 +584,6 @@ const typingResultSchema = new Schema(
       ref: "TypingAttempt",
       required: true,
       unique: true,
-      index: true,
     },
 
     /**
@@ -522,7 +594,8 @@ const typingResultSchema = new Schema(
     userId: {
       type: Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      default: null,
+      required: false,
       index: true,
     },
 
@@ -548,6 +621,15 @@ const typingResultSchema = new Schema(
       ref: "TypingPassage",
       required: true,
       index: true,
+    },
+
+    analytics: {
+      type: analyticsSchema,
+      default: () => ({
+        speedTimeline: [],
+        intervalSeconds: 5,
+        available: false,
+      }),
     },
 
     /**
@@ -576,6 +658,12 @@ const typingResultSchema = new Schema(
       enum: ["WORD", "CHARACTER", "HYBRID"],
       required: true,
       index: true,
+    },
+
+    categoryGroup: {
+      type: String,
+      enum: ["OPEN", "RESERVED"],
+      default: null,
     },
 
     /**
@@ -717,6 +805,23 @@ const typingResultSchema = new Schema(
       required: true,
     },
 
+    categoryGroup: {
+      type: String,
+      enum: ["OPEN", "RESERVED"],
+      default: null,
+    },
+
+    /**
+     * -------------------------------------------------------
+     * DEMO IDENTIFICATION
+     * -------------------------------------------------------
+     */
+    isDemo: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+
     /**
      * =======================================================
      * OPTIONAL METADATA
@@ -771,15 +876,6 @@ typingResultSchema.index({
 typingResultSchema.index({
   userId: 1,
   examId: 1,
-  createdAt: -1,
-});
-
-/**
- * User's results for a specific exam engine.
- */
-typingResultSchema.index({
-  userId: 1,
-
   createdAt: -1,
 });
 

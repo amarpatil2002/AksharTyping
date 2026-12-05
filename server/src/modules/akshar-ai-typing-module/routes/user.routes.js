@@ -1,5 +1,8 @@
 import { Router } from "express";
-import { verifyToken } from "../../../middleware/verifyToken.js";
+import {
+  optionalVerifyToken,
+  verifyToken,
+} from "../../../middleware/verifyToken.js";
 import { requireRole } from "../../../middleware/requireRole.js";
 import { validateRequest } from "../../../middleware/validateRequest.js";
 import * as controller from "../controllers/user.controller.js";
@@ -35,16 +38,17 @@ router.get(
 // Demo route
 router.post(
   "/demo/start",
-  validateRequest(startAttemptBody),
   (req, res, next) => {
     req.isDemo = true;
     next();
   },
+  validateRequest(startAttemptBody),
   handle(controller.startAttempt),
 );
 
 router.post(
   "/attempts/:attemptId/submit",
+  optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
   validateRequest(submitAttemptBody),
   handle(controller.submitAttempt),
@@ -54,6 +58,10 @@ router.use(verifyToken, requireRole("user"));
 
 router.post(
   "/attempts/start",
+  (req, res, next) => {
+    req.isDemo = false;
+    next();
+  },
   validateRequest(startAttemptBody),
   handle(controller.startAttempt),
 );
