@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Clock3, FileText, Send } from "lucide-react";
 
@@ -16,24 +16,9 @@ type NavigationState = {
   startedAt?: string;
 };
 
-type TypingEvent = {
-  sequence: number;
-  elapsedMs: number;
-};
+type PerformanceSnapshot = { elapsedSeconds: number; typedText: string };
 
-/**
- * Counts words that have been completed.
- *
- * A word is considered completed when followed by whitespace.
- * The final unfinished word is recorded during submission.
- */
-function countCompletedWords(text: string): number {
-  if (!text.trim()) return 0;
-
-  const words = text.trim().split(/\s+/);
-
-  return /\s$/.test(text) ? words.length : words.length - 1;
-}
+const PERFORMANCE_SNAPSHOT_INTERVAL_SECONDS = 60;
 
 export function TypingWorkspacePage() {
   const { examId = "", passageId = "" } = useParams();
@@ -50,9 +35,11 @@ export function TypingWorkspacePage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // Keep timing and events outside React state to avoid re-rendering per event.
-  const typingEventsRef = useRef<TypingEvent[]>([]);
-  const completedWordCountRef = useRef(0);
+  // Keep cumulative snapshots and text refs outside React state.
+  const performanceTimelineRef = useRef<PerformanceSnapshot[]>([]);
+  const typedTextRef = useRef("");
+  const lastSnapshotElapsedRef = useRef(0);
+  const durationLimitRef = useRef(routeState.durationSeconds ?? Number.POSITIVE_INFINITY);
 
   // Use the attempt start time when supplied by the server/navigation state.
   // performance.now() provides monotonic elapsed timing after page mount.
@@ -72,7 +59,7 @@ export function TypingWorkspacePage() {
     elapsedAtMountRef.current !== null ? mountPerformanceRef.current : null,
   );
 
-  const getElapsedMs = (): number => {
+  const getElapsedMs = useCallback((): number => {
     if (typingOriginPerformanceRef.current === null) {
       // Fallback when startedAt was not supplied.
       typingOriginPerformanceRef.current = performance.now();
@@ -83,36 +70,36 @@ export function TypingWorkspacePage() {
       (elapsedAtMountRef.current ?? 0) +
       (performance.now() - typingOriginPerformanceRef.current)
     );
-  };
+  }, []);
 
   const handleTypingChange = (value: string) => {
+    typedTextRef.current = value;
     setTypedText(value);
-
-    const completedWords = countCompletedWords(value);
-    const previousCompletedWords = completedWordCountRef.current;
-
-    if (completedWords > previousCompletedWords) {
-      const elapsedMs = Math.round(getElapsedMs());
-
-      // Add an event for every newly completed word.
-      // Pasted text may complete multiple words at the same timestamp.
-      for (
-        let sequence = previousCompletedWords + 1;
-        sequence <= completedWords;
-        sequence++
-      ) {
-        typingEventsRef.current.push({
-          sequence,
-          elapsedMs,
-        });
-      }
-    } else if (completedWords < previousCompletedWords) {
-      // Remove events for words that were deleted.
-      typingEventsRef.current.length = completedWords;
-    }
-
-    completedWordCountRef.current = completedWords;
   };
+
+  useEffect(() => {
+    const timerId = window.setInterval(() => {
+      const elapsedSeconds = Math.min(
+        getElapsedMs() / 1000,
+        durationLimitRef.current,
+      );
+      if (
+        typedTextRef.current.length > 0 &&
+        elapsedSeconds - lastSnapshotElapsedRef.current >=
+          PERFORMANCE_SNAPSHOT_INTERVAL_SECONDS &&
+        typedTextRef.current !==
+          performanceTimelineRef.current.at(-1)?.typedText
+      ) {
+        performanceTimelineRef.current.push({
+          elapsedSeconds: Number(elapsedSeconds.toFixed(3)),
+          typedText: typedTextRef.current,
+        });
+        lastSnapshotElapsedRef.current = elapsedSeconds;
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timerId);
+  }, [attemptId, getElapsedMs]);
 
   const {
     data: exams,
@@ -128,6 +115,13 @@ export function TypingWorkspacePage() {
 
   const exam = exams?.find((item) => item._id === examId);
   const passage = passages?.find((item) => item._id === passageId);
+
+  useEffect(() => {
+    durationLimitRef.current =
+      routeState.durationSeconds ??
+      exam?.durationSeconds ??
+      Number.POSITIVE_INFINITY;
+  }, [exam?.durationSeconds, routeState.durationSeconds]);
 
   const loading = examsLoading || passagesLoading;
   const error = examsError || passagesError;
@@ -148,18 +142,6 @@ export function TypingWorkspacePage() {
     setSubmitError(null);
 
     try {
-      const finalTypingEvents = [...typingEventsRef.current];
-
-      // Include the final word if it has no trailing whitespace.
-      const totalWords = countWords(typedText);
-
-      while (finalTypingEvents.length < totalWords) {
-        finalTypingEvents.push({
-          sequence: finalTypingEvents.length + 1,
-          elapsedMs: Math.round(getElapsedMs()),
-        });
-      }
-
       const response: SubmitAttemptResponse = await typingExamApi.submitAttempt(
         attemptId,
         {
@@ -167,7 +149,7 @@ export function TypingWorkspacePage() {
             globalThis.crypto?.randomUUID?.() ??
             `${Date.now()}-${Math.random().toString(36).slice(2)}`,
           typedText,
-          typingEvents: finalTypingEvents,
+          performanceTimeline: [...performanceTimelineRef.current],
         },
       );
 

@@ -10,6 +10,7 @@ import type {
   SubmitAttemptResponse,
   TypingExam,
   TypingPassage,
+  TypingResult,
 } from "../types/typingExam.types";
 
 // ======================================================
@@ -22,6 +23,15 @@ function unwrapArray<T>(response: ApiResponse<T[]>): T[] {
 
 function unwrapOne<T>(response: ApiResponse<T>): T {
   return response.data;
+}
+
+function demoTokenStorageKey(attemptId: string): string {
+  return `typing-demo-token:${attemptId}`;
+}
+
+function demoHeaders(attemptId: string): Record<string, string> {
+  const token = sessionStorage.getItem(demoTokenStorageKey(attemptId));
+  return token ? { "x-demo-access-token": token } : {};
 }
 
 // ======================================================
@@ -107,7 +117,14 @@ export const typingExamApi = {
       payload,
     );
 
-    return unwrapOne(response.data);
+    const result = unwrapOne(response.data);
+    if (result.attemptId && result.guestAccessToken) {
+      sessionStorage.setItem(
+        demoTokenStorageKey(result.attemptId),
+        result.guestAccessToken,
+      );
+    }
+    return result;
   },
 
   // ====================================================
@@ -139,8 +156,60 @@ export const typingExamApi = {
     const response = await api.post<ApiResponse<SubmitAttemptResponse>>(
       `/api/v1/typing/attempts/${encodeURIComponent(attemptId)}/submit`,
       payload,
+      { headers: demoHeaders(attemptId) },
     );
 
+    return unwrapOne(response.data);
+  },
+
+  async getAttempt(attemptId: string) {
+    const response = await api.get<ApiResponse<Record<string, unknown>>>(
+      `/api/v1/typing/attempts/${encodeURIComponent(attemptId)}`,
+      { headers: demoHeaders(attemptId) },
+    );
+    return unwrapOne(response.data);
+  },
+
+  async getResult(attemptId: string): Promise<{ result: TypingResult }> {
+    const response = await api.get<ApiResponse<{ result: TypingResult }>>(
+      `/api/v1/typing/results/${encodeURIComponent(attemptId)}`,
+      { headers: demoHeaders(attemptId) },
+    );
+    return unwrapOne(response.data);
+  },
+
+  async getResultSummary(attemptId: string) {
+    const response = await api.get<ApiResponse<Record<string, unknown>>>(
+      `/api/v1/typing/attempts/${encodeURIComponent(attemptId)}/result`,
+      { headers: demoHeaders(attemptId) },
+    );
+    return unwrapOne(response.data);
+  },
+
+  async getResultAnalytics(attemptId: string) {
+    const response = await api.get<ApiResponse<Record<string, unknown>>>(
+      `/api/v1/typing/results/${encodeURIComponent(attemptId)}/analytics`,
+      { headers: demoHeaders(attemptId) },
+    );
+    return unwrapOne(response.data);
+  },
+
+  async getStoredResultAnalytics(attemptId: string) {
+    const response = await api.get<ApiResponse<Record<string, unknown>>>(
+      `/api/v1/typing/attempts/${encodeURIComponent(attemptId)}/result/analytics`,
+      { headers: demoHeaders(attemptId) },
+    );
+    return unwrapOne(response.data);
+  },
+
+  async getResultDetails(
+    attemptId: string,
+    params: { page?: number; limit?: number; type?: "incorrect" | "missing" | "extra" } = {},
+  ) {
+    const response = await api.get<ApiResponse<Record<string, unknown>>>(
+      `/api/v1/typing/attempts/${encodeURIComponent(attemptId)}/result/details`,
+      { headers: demoHeaders(attemptId), params },
+    );
     return unwrapOne(response.data);
   },
 };

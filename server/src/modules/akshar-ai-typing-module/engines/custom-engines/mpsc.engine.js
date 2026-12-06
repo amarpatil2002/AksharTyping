@@ -115,11 +115,11 @@ function getWordCoreResult(coreResult) {
 // POLICY
 // --------------------------------------------------
 
-function getMpscPolicy(engineId) {
-  const policy = MPSC_EXAMS[engineId];
+function getMpscPolicy(examCode) {
+  const policy = MPSC_EXAMS[examCode];
 
   if (!policy) {
-    throw new Error(`MPSC policy not found: ${engineId}`);
+    throw new Error(`MPSC policy not found: ${examCode}`);
   }
 
   return policy;
@@ -199,6 +199,12 @@ function validateCoreResult(word) {
     throw new Error("Typed word counts are inconsistent.");
   }
 
+  const grossWpm = Number(word.grossWpm);
+  if (!Number.isFinite(grossWpm) || grossWpm < 0) {
+    throw new Error("Invalid grossWpm in core result");
+  }
+  result.grossWpm = grossWpm;
+
   return result;
 }
 
@@ -207,10 +213,7 @@ function validateCoreResult(word) {
 // --------------------------------------------------
 
 function calculateMpscSpeed(core, policy) {
-  const testMinutes = policy.durationSeconds / 60;
-
-  // Calculate against the configured full exam duration.
-  const grossWpm = round(core.typedWords / testMinutes);
+  const grossWpm = core.grossWpm;
 
   const passed = grossWpm >= policy.target.minimum;
 
@@ -315,14 +318,18 @@ function calculateMpscQualification(speed, errors) {
 // MAIN MPSC RESULT ENGINE
 // --------------------------------------------------
 
-function calculateMpscResult({ engineId, coreResult, candidateData = null }) {
-  if (!engineId) {
-    throw new TypeError("engineId is required");
+function calculateMpscResult({
+  examCode,
+  coreResult,
+  candidateData: user = null,
+}) {
+  if (!examCode) {
+    throw new TypeError("examCode is required");
   }
 
-  const policy = getMpscPolicy(engineId);
+  const policy = getMpscPolicy(examCode);
 
-  const category = getMpscCategory(candidateData);
+  const category = getMpscCategory(user);
 
   const word = getWordCoreResult(coreResult);
 
@@ -336,7 +343,7 @@ function calculateMpscResult({ engineId, coreResult, candidateData = null }) {
 
   return {
     // Exam identity.
-    engineId,
+    examCode,
 
     authority: policy.authority,
     exam: policy.exam,

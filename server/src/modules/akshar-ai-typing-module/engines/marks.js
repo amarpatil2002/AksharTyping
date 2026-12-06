@@ -1,9 +1,12 @@
 function round(value, places = 2) {
-  const rounded = Math.round((value + Number.EPSILON) * 10 ** places) / 10 ** places;
+  const rounded =
+    Math.round((value + Number.EPSILON) * 10 ** places) / 10 ** places;
   return Number.isFinite(rounded) ? rounded : 0;
 }
 
-function unavailable(reason = "Official marks calculation formula is not verified.") {
+function unavailable(
+  reason = "Official marks calculation formula is not verified.",
+) {
   return {
     marksObtained: null,
     maximumMarks: null,
@@ -37,14 +40,20 @@ function calculatePolicyMarks(policy, calculateFormula) {
   }
 
   if (!Number.isFinite(Number(calculatedMarks))) {
-    return unavailable("Official marks calculation formula returned an invalid result.");
+    return unavailable(
+      "Official marks calculation formula returned an invalid result.",
+    );
   }
 
-  const marksObtained = round(Math.min(maximumMarks, Math.max(0, Number(calculatedMarks))));
+  const marksObtained = round(
+    Math.min(maximumMarks, Math.max(0, Number(calculatedMarks))),
+  );
   return {
     marksObtained,
     maximumMarks,
-    percentage: round(Math.min(100, Math.max(0, marksObtained / maximumMarks * 100))),
+    percentage: round(
+      Math.min(100, Math.max(0, (marksObtained / maximumMarks) * 100)),
+    ),
     officialCalculationAvailable: true,
     officialCalculationReason: null,
   };

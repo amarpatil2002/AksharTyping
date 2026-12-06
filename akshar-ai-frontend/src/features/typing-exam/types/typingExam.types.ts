@@ -375,6 +375,41 @@ export interface ExamResult {
 // COMPLETE TYPING RESULT
 // ======================================================
 
+export interface TypingAnalyticsPoint {
+  minute: number;
+  interval: number;
+  startSeconds: number;
+  endSeconds: number;
+  intervalSeconds: number;
+  typedWords?: number;
+  correctWords?: number;
+  incorrectWords?: number;
+  grossWpm?: number;
+  correctWpm?: number;
+  wordAccuracy?: number;
+  typedCharacters?: number;
+  correctCharacters?: number;
+  incorrectCharacters?: number;
+  grossCpm?: number;
+  correctCpm?: number;
+  characterAccuracy?: number;
+  accuracy?: number;
+}
+
+export interface TypingAnalytics {
+  available: boolean;
+  intervalSeconds: number;
+  metricType: "WPM" | "CPM" | "WPM_AND_CPM";
+  speedTimeline: TypingAnalyticsPoint[];
+  highestWpm?: number | null;
+  averageWpm?: number | null;
+  highestCpm?: number | null;
+  averageCpm?: number | null;
+  averageAccuracy?: number | null;
+  averageWordAccuracy?: number | null;
+  averageCharacterAccuracy?: number | null;
+}
+
 export interface TypingResult {
   attemptId: string;
   userId: string | null;
@@ -389,6 +424,8 @@ export interface TypingResult {
   elapsedSeconds: number;
 
   coreResult: CoreResult;
+
+  analytics?: TypingAnalytics;
 
   examResult?: ExamResult;
 
@@ -436,6 +473,7 @@ export interface StartAttemptPayload {
 
 export interface StartAttemptResponse {
   attemptId?: string;
+  guestAccessToken?: string;
   examId?: string;
   passageId?: string;
   startedAt?: string;
@@ -452,17 +490,10 @@ export interface StartAttemptResponse {
 export interface SubmitAttemptPayload {
   submissionId: string;
   typedText: string;
-}
-
-export interface TypingEvent {
-  sequence: number;
-  elapsedMs: number;
-}
-
-export interface SubmitAttemptPayload {
-  submissionId: string;
-  typedText: string;
-  typingEvents?: TypingEvent[];
+  performanceTimeline?: Array<{
+    elapsedSeconds: number;
+    typedText: string;
+  }>;
 }
 
 export interface SubmitAttemptResponse {

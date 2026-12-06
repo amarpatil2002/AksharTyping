@@ -87,9 +87,10 @@ function validatePerformanceTimelineInput(performanceTimeline) {
       return false;
     }
 
-    const elapsedSeconds = Number(point.elapsedSeconds);
+    const elapsedSeconds = point.elapsedSeconds;
 
     if (
+      typeof elapsedSeconds !== "number" ||
       !Number.isFinite(elapsedSeconds) ||
       elapsedSeconds <= previousElapsedSeconds
     ) {

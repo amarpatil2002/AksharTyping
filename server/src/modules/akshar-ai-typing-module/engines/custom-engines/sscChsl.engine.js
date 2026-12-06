@@ -92,11 +92,11 @@ function round(value, precision = 2) {
   );
 }
 
-function getSscChslEngine(engineId) {
-  const exam = SSC_CHSL_ENGINES[engineId];
+function getSscChslEngine(examCode) {
+  const exam = SSC_CHSL_ENGINES[examCode];
 
   if (!exam) {
-    throw new Error(`SSC CHSL engine not found: ${engineId}`);
+    throw new Error(`SSC CHSL engine not found: ${examCode}`);
   }
 
   return exam;
@@ -230,12 +230,12 @@ function calculateSscQualification(speed, errors) {
 // MAIN SSC CHSL RESULT ENGINE
 // --------------------------------------------------
 
-function calculateSscChslResult({ engineId, coreResult, elapsedSeconds }) {
-  if (!engineId) {
-    throw new TypeError("engineId is required");
+function calculateSscChslResult({ examCode, coreResult, user = null }) {
+  if (!examCode) {
+    throw new TypeError("examCode is required");
   }
 
-  const exam = getSscChslEngine(engineId);
+  const exam = getSscChslEngine(examCode);
   const wordResult = getWordResult(coreResult);
 
   const speed = calculateSscSpeed(wordResult, exam);
@@ -244,16 +244,15 @@ function calculateSscChslResult({ engineId, coreResult, elapsedSeconds }) {
 
   const qualification = calculateSscQualification(speed, errors);
 
-  const elapsed = Number(elapsedSeconds);
-
+  const coreElapsed = Number(wordResult.elapsedSeconds);
   const effectiveElapsedSeconds =
-    Number.isFinite(elapsed) && elapsed >= 0
-      ? round(elapsed, 3)
+    Number.isFinite(coreElapsed) && coreElapsed >= 0
+      ? round(coreElapsed, 3)
       : exam.durationSeconds;
 
   return {
     // Exam identity.
-    engineId,
+    examCode,
 
     authority: exam.authority,
     exam: exam.exam,
@@ -318,8 +317,8 @@ function calculateSscChslResult({ engineId, coreResult, elapsedSeconds }) {
 // ENGINE REGISTRY
 // --------------------------------------------------
 
-function hasSscChslEngine(engineId) {
-  return Boolean(SSC_CHSL_ENGINES[engineId]);
+function hasSscChslEngine(examCode) {
+  return Boolean(SSC_CHSL_ENGINES[examCode]);
 }
 
 export {

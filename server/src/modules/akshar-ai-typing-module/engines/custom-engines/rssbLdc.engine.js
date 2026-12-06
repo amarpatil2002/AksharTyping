@@ -82,11 +82,11 @@ function getWordCoreResult(coreResult) {
   return word;
 }
 
-function getRssbLdcEngine(engineId) {
-  const exam = RSSB_LDC_ENGINES[engineId];
+function getRssbLdcEngine(examCode) {
+  const exam = RSSB_LDC_ENGINES[examCode];
 
   if (!exam) {
-    throw new Error(`RSSB LDC engine not found: ${engineId}`);
+    throw new Error(`RSSB LDC engine not found: ${examCode}`);
   }
 
   return exam;
@@ -164,12 +164,12 @@ function calculateRssbQualification(marks) {
 // MAIN RSSB RESULT ENGINE
 // --------------------------------------------------
 
-function calculateRssbLdcResult({ engineId, coreResult }) {
-  if (!engineId) {
-    throw new TypeError("engineId is required");
+function calculateRssbLdcResult({ examCode, coreResult, user = null }) {
+  if (!examCode) {
+    throw new TypeError("examCode is required");
   }
 
-  const exam = getRssbLdcEngine(engineId);
+  const exam = getRssbLdcEngine(examCode);
 
   const core = validateCoreResult(coreResult);
 
@@ -181,7 +181,7 @@ function calculateRssbLdcResult({ engineId, coreResult }) {
 
   return {
     // Exam identity.
-    engineId,
+    examCode,
 
     authority: exam.authority,
     exam: exam.exam,
@@ -230,8 +230,8 @@ function calculateRssbLdcResult({ engineId, coreResult }) {
 // ENGINE REGISTRY
 // --------------------------------------------------
 
-function hasRssbLdcEngine(engineId) {
-  return Boolean(RSSB_LDC_ENGINES[engineId]);
+function hasRssbLdcEngine(examCode) {
+  return Boolean(RSSB_LDC_ENGINES[examCode]);
 }
 
 export {

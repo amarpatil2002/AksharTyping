@@ -31,25 +31,24 @@ const FAMILIES = Object.freeze([bhc, mpsc, rssbLdc, sscChsl]);
  */
 
 /**
- * Find exam configuration from engineId.
+ * Find exam configuration from examCode.
  *
- * engineId is the ONLY exam-specific identifier.
+ * examCode is the exam-specific identifier.
  *
- * There is no policyId lookup here.
  */
-function getExamConfig(engineId) {
-  if (typeof engineId !== "string" || !engineId.trim()) {
-    throw new TypeError("engineId is required");
+function getExamConfig(examCode) {
+  if (typeof examCode !== "string" || !examCode.trim()) {
+    throw new TypeError("examCode is required");
   }
 
-  const normalizedEngineId = engineId.trim();
+  const normalizedExamCode = examCode.trim();
 
-  if (bhc.hasBhcExam?.(normalizedEngineId)) {
-    return bhc.getBhcPolicy(normalizedEngineId);
+  if (bhc.hasBhcExam?.(normalizedExamCode)) {
+    return bhc.getBhcPolicy(normalizedExamCode);
   }
 
-  if (mpsc.hasMpscExam?.(normalizedEngineId)) {
-    return mpsc.getMpscPolicy(normalizedEngineId);
+  if (mpsc.hasMpscExam?.(normalizedExamCode)) {
+    return mpsc.getMpscPolicy(normalizedExamCode);
   }
 
   /**
@@ -57,33 +56,33 @@ function getExamConfig(engineId) {
    *
    * Updated to engine terminology.
    */
-  if (rssbLdc.hasRssbLdcEngine?.(normalizedEngineId)) {
-    return rssbLdc.getRssbLdcEngine(normalizedEngineId);
+  if (rssbLdc.hasRssbLdcEngine?.(normalizedExamCode)) {
+    return rssbLdc.getRssbLdcEngine(normalizedExamCode);
   }
 
-  if (sscChsl.hasSscChslEngine?.(normalizedEngineId)) {
-    return sscChsl.getSscChslEngine(normalizedEngineId);
+  if (sscChsl.hasSscChslEngine?.(normalizedExamCode)) {
+    return sscChsl.getSscChslEngine(normalizedExamCode);
   }
 
-  throw new Error(`Unknown exam engineId: ${normalizedEngineId}`);
+  throw new Error(`Unknown exam code: ${normalizedExamCode}`);
 }
 
 /**
  * Check whether an exam engine exists.
  */
-function hasExamEngine(engineId) {
-  if (typeof engineId !== "string" || !engineId.trim()) {
+function hasExamEngine(examCode) {
+  if (typeof examCode !== "string" || !examCode.trim()) {
     return false;
   }
 
-  const normalizedEngineId = engineId.trim();
+  const normalizedExamCode = examCode.trim();
 
   return FAMILIES.some(
     (family) =>
-      family.hasBhcExam?.(normalizedEngineId) ||
-      family.hasMpscExam?.(normalizedEngineId) ||
-      family.hasRssbLdcEngine?.(normalizedEngineId) ||
-      family.hasSscChslEngine?.(normalizedEngineId),
+      family.hasBhcExam?.(normalizedExamCode) ||
+      family.hasMpscExam?.(normalizedExamCode) ||
+      family.hasRssbLdcEngine?.(normalizedExamCode) ||
+      family.hasSscChslEngine?.(normalizedExamCode),
   );
 }
 
@@ -178,22 +177,23 @@ function getLanguageConfig(language) {
  */
 
 function calculateCoreResultByType({
-  engineId,
+  examCode,
   examType,
   language,
   expectedText,
   typedText,
   elapsedSeconds,
+  performanceTimeline = null,
   options = {},
 }) {
-  if (typeof engineId !== "string" || !engineId.trim()) {
-    throw new TypeError("engineId is required");
+  if (typeof examCode !== "string" || !examCode.trim()) {
+    throw new TypeError("examCode is required");
   }
 
   /**
-   * Resolve exam configuration through engineId.
+   * Resolve exam configuration through examCode.
    */
-  const examConfig = getExamConfig(engineId);
+  const examConfig = getExamConfig(examCode);
 
   /**
    * The engine configuration must agree
@@ -203,14 +203,14 @@ function calculateCoreResultByType({
 
   if (configuredExamType && examType && configuredExamType !== examType) {
     throw new Error(
-      `Exam type ${examType} does not match engine ${engineId} configuration ${configuredExamType}`,
+      `Exam type ${examType} does not match exam ${examCode} configuration ${configuredExamType}`,
     );
   }
 
   const effectiveExamType = configuredExamType || examType;
 
   if (!effectiveExamType) {
-    throw new TypeError(`Exam type is not configured for engine ${engineId}`);
+    throw new TypeError(`Exam type is not configured for exam ${examCode}`);
   }
 
   /**
@@ -248,6 +248,7 @@ function calculateCoreResultByType({
     expectedText,
     typedText,
     elapsedSeconds,
+    performanceTimeline,
   };
 
   /**
@@ -348,21 +349,16 @@ function calculateCoreResultByType({
  * =========================================================
  */
 
-function calculateExamResult({
-  engineId,
-  coreResult,
-  elapsedSeconds,
-  categoryGroup,
-}) {
-  if (typeof engineId !== "string" || !engineId.trim()) {
-    throw new Error("engineId is required");
+function calculateExamResult({ examCode, coreResult, user = null }) {
+  if (typeof examCode !== "string" || !examCode.trim()) {
+    throw new Error("examCode is required");
   }
 
   if (!coreResult || typeof coreResult !== "object") {
     throw new Error("coreResult is required");
   }
 
-  const examConfig = getExamConfig(engineId);
+  const examConfig = getExamConfig(examCode);
 
   const examType = examConfig.examType;
 
@@ -386,11 +382,11 @@ function calculateExamResult({
    * =======================================================
    */
 
-  if (bhc.hasBhcExam?.(engineId)) {
+  if (bhc.hasBhcExam?.(examCode)) {
     return bhc.calculateBhcResult({
-      engineId,
+      examCode,
       coreResult: examEngineInput,
-      elapsedSeconds,
+      user,
     });
   }
 
@@ -400,12 +396,11 @@ function calculateExamResult({
    * =======================================================
    */
 
-  if (mpsc.hasMpscExam?.(engineId)) {
+  if (mpsc.hasMpscExam?.(examCode)) {
     return mpsc.calculateMpscResult({
-      engineId,
+      examCode,
       coreResult: examEngineInput,
-      elapsedSeconds,
-      candidateData: categoryGroup == null ? null : { categoryGroup },
+      candidateData: user,
     });
   }
 
@@ -415,23 +410,23 @@ function calculateExamResult({
    * =======================================================
    */
 
-  if (rssbLdc.hasRssbLdcEngine?.(engineId)) {
+  if (rssbLdc.hasRssbLdcEngine?.(examCode)) {
     return rssbLdc.calculateRssbLdcResult({
-      engineId,
+      examCode,
       coreResult: examEngineInput,
-      elapsedSeconds,
+      user,
     });
   }
 
-  if (sscChsl.hasSscChslEngine?.(engineId)) {
+  if (sscChsl.hasSscChslEngine?.(examCode)) {
     return sscChsl.calculateSscChslResult({
-      engineId,
+      examCode,
       coreResult: examEngineInput,
-      elapsedSeconds,
+      user,
     });
   }
 
-  throw new Error(`Exam engine not registered: ${engineId}`);
+  throw new Error(`Exam calculation not registered for code: ${examCode}`);
 }
 
 /**

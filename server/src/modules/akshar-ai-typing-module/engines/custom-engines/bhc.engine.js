@@ -56,11 +56,11 @@ function getWordCoreResult(coreResult) {
   return word;
 }
 
-function getBhcPolicy(engineId) {
-  const policy = BHC_EXAMS[engineId];
+function getBhcPolicy(examCode) {
+  const policy = BHC_EXAMS[examCode];
 
   if (!policy) {
-    throw new Error(`BHC policy not found: ${engineId}`);
+    throw new Error(`BHC policy not found: ${examCode}`);
   }
 
   return policy;
@@ -184,12 +184,12 @@ function calculateQualification(speed, marks) {
 // MAIN BHC RESULT ENGINE
 // --------------------------------------------------
 
-function calculateBhcResult({ engineId, coreResult }) {
-  if (!engineId) {
-    throw new TypeError("engineId is required");
+function calculateBhcResult({ examCode, coreResult, user = null }) {
+  if (!examCode) {
+    throw new TypeError("examCode is required");
   }
 
-  const policy = getBhcPolicy(engineId);
+  const policy = getBhcPolicy(examCode);
   const core = validateCoreResult(coreResult);
 
   const marks = calculateBhcMarks(core, policy);
@@ -198,7 +198,7 @@ function calculateBhcResult({ engineId, coreResult }) {
   const qualification = calculateQualification(speed, marks);
 
   return {
-    engineId,
+    examCode,
 
     authority: policy.authority,
     exam: policy.exam,

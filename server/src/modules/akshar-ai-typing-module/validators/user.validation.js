@@ -8,14 +8,13 @@ const startAttemptBody = z
   .object({
     examId: objectId,
     passageId: objectId,
-    categoryGroup: z.enum(["OPEN", "RESERVED"]).optional(),
   })
   .strict();
 
-const typingEvent = z
+const performanceSnapshot = z
   .object({
-    sequence: z.number().int().positive(),
-    elapsedMs: z.number().finite().nonnegative(),
+    elapsedSeconds: z.number().finite().positive(),
+    typedText: z.string().max(30000),
   })
   .strict();
 
@@ -23,30 +22,22 @@ const submitAttemptBody = z
   .object({
     typedText: z.string().min(1).max(30000),
     submissionId: z.string().trim().min(1).max(200),
-    typingEvents: z.array(typingEvent).max(30000).optional(),
+    performanceTimeline: z.array(performanceSnapshot).max(1000).optional(),
   })
   .strict()
-  .superRefine(({ typingEvents = [] }, ctx) => {
-    let previousElapsedMs = -1;
+  .superRefine(({ performanceTimeline = [] }, ctx) => {
+    let previousElapsedSeconds = 0;
 
-    typingEvents.forEach((event, index) => {
-      if (event.sequence !== index + 1) {
+    performanceTimeline.forEach((snapshot, index) => {
+      if (snapshot.elapsedSeconds <= previousElapsedSeconds) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ["typingEvents", index, "sequence"],
-          message: "Typing event sequence must be continuous and start at 1.",
+          path: ["performanceTimeline", index, "elapsedSeconds"],
+          message: "Snapshot times must be positive and strictly increasing.",
         });
       }
 
-      if (event.elapsedMs < previousElapsedMs) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["typingEvents", index, "elapsedMs"],
-          message: "Typing event timestamps must be non-decreasing.",
-        });
-      }
-
-      previousElapsedMs = event.elapsedMs;
+      previousElapsedSeconds = snapshot.elapsedSeconds;
     });
   });
 
@@ -62,9 +53,18 @@ const passageListQuery = z
   })
   .strict();
 
+const resultDetailsQuery = z
+  .object({
+    page: z.coerce.number().int().min(1).max(100000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    type: z.enum(["incorrect", "missing", "extra"]).default("missing"),
+  })
+  .strict();
+
 export {
   startAttemptBody,
   submitAttemptBody,
   attemptIdParams,
   passageListQuery,
+  resultDetailsQuery,
 };

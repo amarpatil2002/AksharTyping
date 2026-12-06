@@ -612,6 +612,28 @@ function calculateTimelinePoint({
   };
 }
 
+function validatePerformanceTimelineInput(performanceTimeline) {
+  if (performanceTimeline === null || performanceTimeline === undefined) {
+    return true;
+  }
+  if (!Array.isArray(performanceTimeline)) return false;
+
+  let previousElapsedSeconds = 0;
+  for (const snapshot of performanceTimeline) {
+    if (
+      !snapshot ||
+      typeof snapshot !== "object" ||
+      typeof snapshot.typedText !== "string" ||
+      !Number.isFinite(snapshot.elapsedSeconds) ||
+      snapshot.elapsedSeconds <= previousElapsedSeconds
+    ) {
+      return false;
+    }
+    previousElapsedSeconds = snapshot.elapsedSeconds;
+  }
+  return true;
+}
+
 /**
  * Calculate optional performance timeline.
  *
@@ -652,19 +674,6 @@ function calculatePerformanceTimeline({
     return [];
   }
 
-  const sortedSnapshots = performanceTimeline
-    .map((snapshot) => ({
-      elapsedSeconds: Number(snapshot?.elapsedSeconds),
-
-      typedText:
-        typeof snapshot?.typedText === "string" ? snapshot.typedText : "",
-    }))
-    .filter(
-      (snapshot) =>
-        Number.isFinite(snapshot.elapsedSeconds) && snapshot.elapsedSeconds > 0,
-    )
-    .sort((a, b) => a.elapsedSeconds - b.elapsedSeconds);
-
   const result = [];
 
   let previousSnapshot = {
@@ -674,7 +683,7 @@ function calculatePerformanceTimeline({
 
   let minute = 1;
 
-  for (const currentSnapshot of sortedSnapshots) {
+  for (const currentSnapshot of performanceTimeline) {
     const point = calculateTimelinePoint({
       expectedText,
       previousSnapshot,
@@ -692,6 +701,38 @@ function calculatePerformanceTimeline({
   }
 
   return result;
+}
+
+function summarizePerformanceTimeline(timeline) {
+  const duration = timeline.reduce(
+    (sum, point) => sum + point.intervalSeconds,
+    0,
+  );
+  const typedCharacters = timeline.reduce(
+    (sum, point) => sum + point.typedCharacters,
+    0,
+  );
+  const correctCharacters = timeline.reduce(
+    (sum, point) => sum + point.correctCharacters,
+    0,
+  );
+
+  return {
+    highestCpm: timeline.length
+      ? Math.max(...timeline.map((point) => point.grossCpm))
+      : null,
+    averageCpm: duration
+      ? round(
+          timeline.reduce(
+            (sum, point) => sum + point.grossCpm * point.intervalSeconds,
+            0,
+          ) / duration,
+        )
+      : null,
+    averageAccuracy: typedCharacters
+      ? round((correctCharacters / typedCharacters) * 100)
+      : 0,
+  };
 }
 
 /**
@@ -723,6 +764,12 @@ function calculateCharacterResult({
     Array.isArray(options)
   ) {
     throw new TypeError("options must be an object");
+  }
+
+  if (!validatePerformanceTimelineInput(performanceTimeline)) {
+    throw new TypeError(
+      "performanceTimeline must contain valid, increasing snapshots",
+    );
   }
 
   const config = {
@@ -796,6 +843,9 @@ function calculateCharacterResult({
 
       options: config,
     });
+    result.performanceSummary = summarizePerformanceTimeline(
+      result.performanceTimeline,
+    );
   }
 
   /*

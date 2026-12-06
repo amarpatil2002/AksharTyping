@@ -10,6 +10,12 @@ const schema = new mongoose.Schema(
       index: true,
     },
 
+    guestAccessTokenHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+
     examId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "TypingExam",
@@ -64,17 +70,15 @@ const schema = new mongoose.Schema(
       type: String,
     },
 
-    categoryGroup: {
-      type: String,
-      enum: ["OPEN", "RESERVED"],
-      default: null,
-    },
-
     // Demo attempt identification
     isDemo: {
       type: Boolean,
       default: false,
       index: true,
+    },
+    expiresAt: {
+      type: Date,
+      default: null,
     },
   },
   {
@@ -94,6 +98,12 @@ schema.index({
   isDemo: 1,
   examId: 1,
   status: 1,
+});
+
+// Supports the scheduled expired-demo cleanup query.
+schema.index({
+  isDemo: 1,
+  expiresAt: 1,
 });
 
 const TypingAttempt =

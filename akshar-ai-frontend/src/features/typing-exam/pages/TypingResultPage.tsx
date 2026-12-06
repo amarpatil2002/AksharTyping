@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -20,6 +20,8 @@ import type {
   WordCoreResult,
 } from "../types/typingExam.types";
 import { formatDuration } from "../utils/format";
+import { typingExamApi } from "../services/typingExamApi";
+import { getApiErrorMessage } from "../../../shared/api/axios";
 
 type ResultNavigationState = {
   result?: TypingResult;
@@ -70,7 +72,27 @@ export function TypingResultPage() {
   const location = useLocation();
 
   const state = (location.state ?? {}) as ResultNavigationState;
-  const result = state.result;
+  const [loadedResult, setLoadedResult] = useState<TypingResult | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(!state.result);
+  const result = state.result ?? loadedResult;
+
+  useEffect(() => {
+    if (state.result || !attemptId) return;
+    let active = true;
+    setLoading(true);
+    typingExamApi.getResult(attemptId)
+      .then(({ result: fetchedResult }) => {
+        if (active) setLoadedResult(fetchedResult);
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadError(getApiErrorMessage(error));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [attemptId, state.result]);
 
   if (!result) {
     return (
@@ -78,11 +100,12 @@ export function TypingResultPage() {
         <div className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">
           <AlertTriangle className="text-amber-500" size={32} />
           <h1 className="mt-4 text-xl font-black text-slate-900">
-            Result unavailable
+            {loading ? "Loading result" : "Result unavailable"}
           </h1>
           <p className="mt-2 text-sm leading-6 text-slate-500">
-            The result data is not available in this page session. Open the
-            result using your saved attempt or submit the attempt again.
+            {loading
+              ? "Retrieving your saved result..."
+              : loadError ?? "This result may have expired or is no longer available."}
           </p>
           <Link
             to={ROUTES.typingExams}

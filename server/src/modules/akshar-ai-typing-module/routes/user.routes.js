@@ -1,87 +1,128 @@
 import { Router } from "express";
+
 import {
-  optionalVerifyToken,
   verifyToken,
+  optionalVerifyToken,
 } from "../../../middleware/verifyToken.js";
+
 import { requireRole } from "../../../middleware/requireRole.js";
 import { validateRequest } from "../../../middleware/validateRequest.js";
+import { authorizeAttemptAccess } from "../../../middleware/attemptAccess.js";
+
 import * as controller from "../controllers/user.controller.js";
+
 import {
   startAttemptBody,
   submitAttemptBody,
   attemptIdParams,
   passageListQuery,
+  resultDetailsQuery,
 } from "../validators/user.validation.js";
 
 const router = Router();
-const handle = (controllerAction) => (req, res, next) =>
-  Promise.resolve(controllerAction(req, res, next)).catch(next);
 
-router.get("/exams", handle(controller.listActiveExams));
+/**
+ * =========================================================
+ * PUBLIC EXAM APIs
+ * =========================================================
+ */
 
-router.get(
-  "/exams/exam-specifications",
-  handle(controller.getExamSpecifications),
-);
+// Active exams
+router.get("/exams", controller.listActiveExams);
+
+// Exam specifications
+router.get("/exams/exam-specifications", controller.getExamSpecifications);
 
 router.get(
   "/exams/exam-specifications/:examId",
-  handle(controller.getExamSpecification),
+  controller.getExamSpecification,
 );
 
+// Active passages
 router.get(
   "/passages",
   validateRequest(passageListQuery, "query"),
-  handle(controller.listActivePassages),
+  controller.listActivePassages,
 );
 
-// Demo route
+/**
+ * =========================================================
+ * DEMO APIs — GUEST + AUTHENTICATED USERS
+ * =========================================================
+ */
+
+// Start demo or actual attempt
 router.post(
-  "/demo/start",
-  (req, res, next) => {
-    req.isDemo = true;
-    next();
-  },
+  "/attempts/start",
+  optionalVerifyToken,
   validateRequest(startAttemptBody),
-  handle(controller.startAttempt),
+  controller.startAttempt,
 );
 
+// Submit demo or authenticated attempt
 router.post(
   "/attempts/:attemptId/submit",
   optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
+  authorizeAttemptAccess,
   validateRequest(submitAttemptBody),
-  handle(controller.submitAttempt),
+  controller.submitAttempt,
 );
 
-router.use(verifyToken, requireRole("user"));
-
-router.post(
-  "/attempts/start",
-  (req, res, next) => {
-    req.isDemo = false;
-    next();
-  },
-  validateRequest(startAttemptBody),
-  handle(controller.startAttempt),
-);
-
-router.delete(
-  "/demo/:attemptId/cleanup",
+// Get result summary
+router.get(
+  "/:attemptId/result",
+  optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
-  handle(controller.cleanupDemoAttempt),
+  authorizeAttemptAccess,
+  controller.getResultSummary,
 );
 
+// Get result analytics
+router.get(
+  "/:attemptId/analytics",
+  optionalVerifyToken,
+  validateRequest(attemptIdParams, "params"),
+  authorizeAttemptAccess,
+  controller.getResultAnalytics,
+);
+
+// Get stored analytics
+router.get(
+  "/:attemptId/stored-analytics",
+  optionalVerifyToken,
+  validateRequest(attemptIdParams, "params"),
+  authorizeAttemptAccess,
+  controller.getStoredResultAnalytics,
+);
+
+// Get individual result details
+router.get(
+  "/:attemptId/detail-result",
+  optionalVerifyToken,
+  validateRequest(attemptIdParams, "params"),
+  validateRequest(resultDetailsQuery, "query"),
+  authorizeAttemptAccess,
+  controller.getResultDetails,
+);
+
+// Complete result view — clears guest demo cookie
+// Call only after all result and detail requests are finished.
+router.post(
+  "/result/:attemptId/complete",
+  optionalVerifyToken,
+  validateRequest(attemptIdParams, "params"),
+  authorizeAttemptAccess,
+  controller.completeResultView,
+);
+
+// Get attempt — guest or authenticated demo access
 router.get(
   "/attempts/:attemptId",
+  optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
-  handle(controller.getAttempt),
-);
-
-router.get(
-  "/results/:attemptId",
-  validateRequest(attemptIdParams, "params"),
-  handle(controller.getResult),
+  authorizeAttemptAccess,
+  controller.getAttempt,
 );
 
 export default router;

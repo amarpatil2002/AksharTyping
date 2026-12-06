@@ -19,7 +19,6 @@
 //       required: true,
 //     },
 //     durationSeconds: { type: Number, required: true, min: 1, max: 7200 },
-//     engineId: { type: String, required: true, trim: true, index: true },
 //     status: {
 //       type: String,
 //       enum: ["DRAFT", "ACTIVE", "INACTIVE"],
@@ -100,13 +99,6 @@ const schema = new mongoose.Schema(
       min: 1,
       max: 7200,
     },
-
-    // engineId: {
-    //   type: String,
-    //   required: true,
-    //   trim: true,
-    //   index: true,
-    // },
 
     status: {
       type: String,

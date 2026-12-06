@@ -507,6 +507,7 @@ const calculationSchema = new Schema(
 
 const speedTimelineItemSchema = new Schema(
   {
+    minute: { type: Number, min: 1 },
     interval: {
       type: Number,
       required: true,
@@ -525,22 +526,29 @@ const speedTimelineItemSchema = new Schema(
       min: 0,
     },
 
-    wordsTyped: {
+    intervalSeconds: {
       type: Number,
-      required: true,
       min: 0,
     },
 
-    grossWpm: {
-      type: Number,
-      required: true,
-      min: 0,
-    },
-    cumulativeWords: {
-      type: Number,
-      required: true,
-      min: 0,
-    },
+    // Legacy word-only analytics fields remain optional for old records.
+    wordsTyped: { type: Number, min: 0 },
+    cumulativeWords: { type: Number, min: 0 },
+    grossWpm: { type: Number, min: 0 },
+
+    typedWords: { type: Number, min: 0 },
+    correctWords: { type: Number, min: 0 },
+    incorrectWords: { type: Number, min: 0 },
+    correctWpm: { type: Number, min: 0 },
+    wordAccuracy: { type: Number, min: 0, max: 100 },
+
+    typedCharacters: { type: Number, min: 0 },
+    correctCharacters: { type: Number, min: 0 },
+    incorrectCharacters: { type: Number, min: 0 },
+    grossCpm: { type: Number, min: 0 },
+    correctCpm: { type: Number, min: 0 },
+    characterAccuracy: { type: Number, min: 0, max: 100 },
+    accuracy: { type: Number, min: 0, max: 100 },
   },
   {
     _id: false,
@@ -550,6 +558,12 @@ const speedTimelineItemSchema = new Schema(
 
 const analyticsSchema = new Schema(
   {
+    metricType: {
+      type: String,
+      enum: ["WPM", "CPM", "WPM_AND_CPM"],
+      default: "WPM",
+    },
+
     speedTimeline: {
       type: [speedTimelineItemSchema],
       default: [],
@@ -557,8 +571,21 @@ const analyticsSchema = new Schema(
 
     intervalSeconds: {
       type: Number,
-      default: 5,
+      default: 60,
       min: 1,
+    },
+
+    highestWpm: { type: Number, default: null, min: 0 },
+    averageWpm: { type: Number, default: null, min: 0 },
+    highestCpm: { type: Number, default: null, min: 0 },
+    averageCpm: { type: Number, default: null, min: 0 },
+    averageAccuracy: { type: Number, default: null, min: 0, max: 100 },
+    averageWordAccuracy: { type: Number, default: null, min: 0, max: 100 },
+    averageCharacterAccuracy: {
+      type: Number,
+      default: null,
+      min: 0,
+      max: 100,
     },
 
     available: {
@@ -627,7 +654,7 @@ const typingResultSchema = new Schema(
       type: analyticsSchema,
       default: () => ({
         speedTimeline: [],
-        intervalSeconds: 5,
+        intervalSeconds: 60,
         available: false,
       }),
     },
@@ -820,6 +847,11 @@ const typingResultSchema = new Schema(
       type: Boolean,
       default: false,
       index: true,
+    },
+
+    expiresAt: {
+      type: Date,
+      default: null,
     },
 
     /**
