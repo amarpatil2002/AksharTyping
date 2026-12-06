@@ -100,9 +100,7 @@ export function PassageSelectionPage() {
 
       // Authenticated users get a real practice attempt.
       // Guests get a demo attempt.
-      const result = isAuthenticated
-        ? await typingExamApi.startAttempt(payload)
-        : await typingExamApi.startDemoAttempt(payload);
+      const result = await typingExamApi.startAttempt(payload);
 
       if (!result?.attemptId) {
         throw new Error("The server did not return an attempt ID.");

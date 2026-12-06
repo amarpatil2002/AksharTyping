@@ -22,6 +22,7 @@ export function ErrorState({
       <p className="mt-3 text-sm font-bold text-rose-800">{message}</p>
       {onRetry && (
         <button
+          type="button"
           onClick={onRetry}
           className="mt-4 rounded-lg bg-rose-700 px-4 py-2 text-xs font-bold text-white"
         >

@@ -1,9 +1,6 @@
 import { useEffect, useState } from "react";
 
-export function useAsyncData<T>(
-  load: () => Promise<T>,
-  dependencies: unknown[],
-) {
+export function useAsyncData<T>(load: () => Promise<T>, dependencies: unknown[]) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -19,9 +16,7 @@ export function useAsyncData<T>(
       })
       .catch((reason: unknown) => {
         if (active) {
-          setError(
-            reason instanceof Error ? reason.message : "Something went wrong.",
-          );
+          setError(reason instanceof Error ? reason.message : "Something went wrong.");
         }
       })
       .finally(() => {
@@ -31,8 +26,7 @@ export function useAsyncData<T>(
     return () => {
       active = false;
     };
-    // Callers pass stable primitive dependencies; load is intentionally not
-    // included because inline loaders would otherwise trigger repeated fetches.
+    // load is intentionally omitted; callers provide stable dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, dependencies);
 

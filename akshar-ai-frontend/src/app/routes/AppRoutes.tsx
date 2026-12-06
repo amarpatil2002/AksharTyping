@@ -96,6 +96,14 @@ const TypingResultPage = lazy(() =>
   })),
 );
 
+const TypingResultAnalyticsPage = lazy(() =>
+  import("../../features/typing-exam/pages/TypingResultAnalyticsPage").then(
+    (m) => ({
+      default: m.TypingResultAnalyticsPage,
+    }),
+  ),
+);
+
 // -------------------- Practice --------------------
 
 const PracticePage = lazy(
@@ -245,6 +253,11 @@ export function AppRoutes() {
               <TypingResultPage />
             </Lazy>
           }
+        />
+
+        <Route
+          path={ROUTES.typingResultAnalytics}
+          element={<TypingResultAnalyticsPage />}
         />
       </Route>
 

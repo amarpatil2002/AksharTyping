@@ -1,25 +1,3 @@
-export type ExamScope = "CENTRAL" | "STATE" | string;
-
-export type ExamType = "WORD" | "CHARACTER" | "HYBRID" | string;
-
-export type AssessmentType =
-  | "MARKS_AND_SPEED"
-  | "MARKS_ONLY"
-  | "SPEED_ONLY"
-  | "QUALIFYING_ONLY"
-  | "CUSTOM"
-  | string;
-
-export type QualificationStatus =
-  | "QUALIFIED"
-  | "NOT_QUALIFIED"
-  | "NOT_CALCULATED"
-  | string;
-
-export type CategoryGroup = "OPEN" | "RESERVED";
-
-export type ErrorUnit = "WPM" | "CPM" | string;
-
 // ======================================================
 // EXAM
 // ======================================================
@@ -31,32 +9,26 @@ export interface TypingExam {
   authority: string;
   post: string;
   language: string;
-  examType: ExamType;
+  examType: "WORD" | "CHARACTER" | "HYBRID" | string;
   durationSeconds: number;
   status: string;
-  scope?: ExamScope;
+  scope?: "CENTRAL" | "STATE" | string;
   state?: string;
   createdAt?: string;
   updatedAt?: string;
 }
 
 // ======================================================
-// EXAM SPECIFICATIONS
+// EXAM SPECIFICATION
 // ======================================================
 
 export interface SpeedRequirement {
   post?: string;
   language?: string;
   testType?: string;
-  speed?: {
-    value?: number;
-    unit?: string;
-  };
+  speed?: { value?: number; unit?: string };
   durationSeconds?: number;
-  passage?: {
-    value?: number;
-    unit?: string;
-  };
+  passage?: { value?: number; unit?: string };
 }
 
 export interface ExamSpecification {
@@ -69,34 +41,17 @@ export interface ExamSpecification {
     errorPrecision?: number;
   };
   speedRequirements?: SpeedRequirement[];
-  interfaceRules?: Array<{
-    feature: string;
-    status: string;
-    description: string;
-  }>;
-  errorCounting?: {
-    decimalPlaces?: number;
-    notes?: string[];
-  };
-  categoryLimits?: Array<{
-    categories: string[];
-    maximumErrorPercentage: number;
-  }>;
+  interfaceRules?: Array<{ feature: string; status: string; description: string }>;
+  errorCounting?: { decimalPlaces?: number; notes?: string[] };
+  categoryLimits?: Array<{ categories: string[]; maximumErrorPercentage: number }>;
   skillTests?: Array<{
     name: string;
     type: string;
     durationSeconds?: number;
     requirements?: Record<string, unknown>;
   }>;
-  officialSources?: Array<{
-    title: string;
-    url: string;
-    type?: string;
-  }>;
-  faq?: Array<{
-    question: string;
-    answer: string;
-  }>;
+  officialSources?: Array<{ title: string; url: string; type?: string }>;
+  faq?: Array<{ question: string; answer: string }>;
   instructions?: string[];
   status?: string;
   exam?: TypingExam;
@@ -122,38 +77,7 @@ export interface TypingPassage {
 }
 
 // ======================================================
-// CORE ERROR DETAILS
-// ======================================================
-
-export interface WordErrorItem {
-  index: number;
-  word: string;
-  expected?: string;
-  actual?: string;
-  [key: string]: unknown;
-}
-
-export interface CharacterErrorItem {
-  index: number;
-  character?: string;
-  expected?: string;
-  actual?: string;
-  [key: string]: unknown;
-}
-
-export interface CoreErrors {
-  incorrect?: WordErrorItem[];
-  missing?: WordErrorItem[];
-  extra?: WordErrorItem[];
-  substitutions?: CharacterErrorItem[];
-  omissions?: CharacterErrorItem[];
-  insertions?: CharacterErrorItem[];
-  transpositions?: CharacterErrorItem[];
-  [key: string]: unknown;
-}
-
-// ======================================================
-// WORD CORE RESULT
+// RESULT TYPES
 // ======================================================
 
 export interface WordCoreResult {
@@ -163,20 +87,11 @@ export interface WordCoreResult {
   incorrectWords: number;
   missingWords: number;
   extraWords: number;
-
-  errors?: CoreErrors;
-
   accuracy: number;
   grossWpm: number;
   correctWpm: number;
   elapsedSeconds: number;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// CHARACTER CORE RESULT
-// ======================================================
 
 export interface CharacterCoreResult {
   expectedCharacters?: number;
@@ -185,43 +100,22 @@ export interface CharacterCoreResult {
   incorrectCharacters?: number;
   missingCharacters?: number;
   extraCharacters?: number;
-
   accuracy?: number;
   grossCpm?: number;
   correctCpm?: number;
   elapsedSeconds?: number;
-
-  errors?: CoreErrors;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// HYBRID CORE RESULT
-// ======================================================
 
 export interface HybridCoreResult {
   word?: WordCoreResult | null;
   character?: CharacterCoreResult | null;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// CORE RESULT
-// ======================================================
 
 export interface CoreResult {
   word: WordCoreResult | null;
   character: CharacterCoreResult | null;
   hybrid: HybridCoreResult | null;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// EXAM MARKS
-// ======================================================
 
 export interface ExamMarks {
   obtained: number | null;
@@ -229,237 +123,282 @@ export interface ExamMarks {
   percentage?: number | null;
   minimumPassingMarks?: number | null;
   passed: boolean | null;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// EXAM SPEED
-// ======================================================
 
 export interface ExamSpeed {
   value: number | null;
-  unit: ErrorUnit;
+  unit: "WPM" | "CPM" | string;
   required: number | null;
   passed: boolean | null;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// EXAM ERROR ASSESSMENT
-// ======================================================
 
 export interface ExamErrorAssessment {
   count?: number;
   allowedCount?: number;
   percentage?: number;
   allowedPercentage?: number;
-
   correctWords?: number;
   requiredCorrectWords?: number;
   correctWordsPassed?: boolean;
-
   passed?: boolean;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// QUALIFICATION
-// ======================================================
 
 export interface ExamQualification {
   type: string;
   passed: boolean | null;
-  status: QualificationStatus;
+  status: "QUALIFIED" | "NOT_QUALIFIED" | "NOT_CALCULATED" | string;
   reasons: string[];
-
   minimumWpm?: number | null;
   minimumCpm?: number | null;
   minimumPassingMarks?: number | null;
   minimumMarks?: number | null;
-
   speedPassed?: boolean | null;
   marksPassed?: boolean | null;
   errorPassed?: boolean | null;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// VERIFICATION
-// ======================================================
 
 export interface ExamVerification {
   officialCalculationAvailable: boolean;
   reason?: string | null;
-
-  [key: string]: unknown;
 }
-
-// ======================================================
-// EXAM CALCULATION METADATA
-// ======================================================
-
-export interface ExamCalculation {
-  applicationCalculationAvailable?: boolean;
-  officialCalculationAvailable?: boolean;
-  formulaType?: string | null;
-  expression?: string | null;
-  calculatedAt?: string | null;
-  verificationNote?: string | null;
-
-  [key: string]: unknown;
-}
-
-// ======================================================
-// EXAM TEST CONFIGURATION
-// ======================================================
-
-export interface ExamTestDetails {
-  durationSeconds?: number;
-  passageWords?: number;
-  categoryGroup?: CategoryGroup | null;
-
-  [key: string]: unknown;
-}
-
-// ======================================================
-// OFFICIAL SOURCE
-// ======================================================
-
-export interface OfficialSource {
-  title?: string;
-  url?: string;
-  type?: string;
-
-  [key: string]: unknown;
-}
-
-// ======================================================
-// EXAM-SPECIFIC RESULT
-// ======================================================
 
 export interface ExamResult {
   engineId?: string;
-
-  assessmentType: AssessmentType;
+  assessmentType: "MARKS_AND_SPEED" | "MARKS_ONLY" | "SPEED_ONLY" | "QUALIFYING_ONLY" | "CUSTOM" | string;
   calculationAvailable: boolean;
-
   marks: ExamMarks | null;
   speed: ExamSpeed | null;
-
   qualification: ExamQualification;
-
   errors?: ExamErrorAssessment | null;
-
   verification: ExamVerification;
-
   authority?: string;
   exam?: string;
   post?: string;
   language?: string;
-  examType?: ExamType;
+  examType?: "WORD" | "CHARACTER" | "HYBRID" | string;
   policyStatus?: string;
-
-  test?: ExamTestDetails;
-  officialSource?: OfficialSource;
-
-  calculation?: ExamCalculation;
-
-  [key: string]: unknown;
-}
-
-// ======================================================
-// COMPLETE TYPING RESULT
-// ======================================================
-
-export interface TypingAnalyticsPoint {
-  minute: number;
-  interval: number;
-  startSeconds: number;
-  endSeconds: number;
-  intervalSeconds: number;
-  typedWords?: number;
-  correctWords?: number;
-  incorrectWords?: number;
-  grossWpm?: number;
-  correctWpm?: number;
-  wordAccuracy?: number;
-  typedCharacters?: number;
-  correctCharacters?: number;
-  incorrectCharacters?: number;
-  grossCpm?: number;
-  correctCpm?: number;
-  characterAccuracy?: number;
-  accuracy?: number;
-}
-
-export interface TypingAnalytics {
-  available: boolean;
-  intervalSeconds: number;
-  metricType: "WPM" | "CPM" | "WPM_AND_CPM";
-  speedTimeline: TypingAnalyticsPoint[];
-  highestWpm?: number | null;
-  averageWpm?: number | null;
-  highestCpm?: number | null;
-  averageCpm?: number | null;
-  averageAccuracy?: number | null;
-  averageWordAccuracy?: number | null;
-  averageCharacterAccuracy?: number | null;
 }
 
 export interface TypingResult {
   attemptId: string;
   userId: string | null;
-
   examId: string;
   passageId: string;
-
-  examType: ExamType;
-  categoryGroup: CategoryGroup | null;
+  examType: "WORD" | "CHARACTER" | "HYBRID" | string;
+  categoryGroup: "OPEN" | "RESERVED" | null;
   language: string;
-
   elapsedSeconds: number;
-
   coreResult: CoreResult;
-
-  analytics?: TypingAnalytics;
-
   examResult?: ExamResult;
-
-  // Backward compatibility with older response formats.
   officialResult?: ExamResult;
-
   isDemo?: boolean;
+}
 
-  createdAt?: string;
-  updatedAt?: string;
+export interface PerformanceTimelineEntry {
+  elapsedSeconds: number;
+  typedText: string;
+}
 
-  [key: string]: unknown;
+export interface SubmitAttemptPayload {
+  submissionId: string;
+  typedText: string;
+  performanceTimeline: PerformanceTimelineEntry[];
+}
+
+// Compact result returned by POST /attempts/:attemptId/submit.
+export interface SubmitResult {
+  id: string;
+  attemptId: string;
+  status: string;
+  submittedAt: string;
+  elapsedSeconds: number;
+  examType: "WORD" | "CHARACTER" | "HYBRID" | string;
+  language: string;
+  assessmentType: "MARKS_AND_SPEED" | "MARKS_ONLY" | "SPEED_ONLY" | "QUALIFYING_ONLY" | "CUSTOM" | string;
+  marks: ExamMarks | null;
+  speed: ExamSpeed | null;
+  qualification: ExamQualification;
+  verification: ExamVerification;
+}
+
+export interface SubmitAttemptResponse {
+  result: SubmitResult;
+  idempotent: boolean;
 }
 
 // ======================================================
-// API ENVELOPE
+// RESULT SUMMARY / ANALYTICS / DETAILS
 // ======================================================
 
-export interface ApiEnvelope<T> {
-  success?: boolean;
-  message?: string;
-  data: T;
-  pagination?: {
+export interface ResultWordMetrics {
+  expectedWords: number;
+  typedWords: number;
+  correctWords: number;
+  incorrectWords: number;
+  missingWords: number;
+  extraWords: number;
+  accuracy: number;
+  grossWpm: number;
+  correctWpm: number;
+}
+
+export interface ResultCoreMetrics {
+  word?: ResultWordMetrics | null;
+  character?: CharacterCoreResult | null;
+  hybrid?: HybridCoreResult | null;
+}
+
+export interface ResultErrorCounts {
+  words: number;
+  characters: number;
+  total: number;
+}
+
+export interface ResultSummaryMetrics {
+  words: {
+    expected: number;
+    typed: number;
+    correct: number;
+    incorrect: number;
+    missing: number;
+    extra: number;
+  };
+  characters: {
+    expected: number;
+    typed: number;
+    correct: number;
+    incorrect: number;
+    missing: number;
+    extra: number;
+  } | null;
+  errors: {
+    incorrect: ResultErrorCounts;
+    missing: ResultErrorCounts;
+    extra: ResultErrorCounts;
+  };
+}
+
+export interface TypingResultSummary {
+  attemptId: string;
+  resultId: string;
+  exam: { id: string; name: string; code: string; type: string };
+  passage: { id: string; title: string; language: string };
+  submittedAt: string;
+  elapsedSeconds: number;
+  qualification: ExamQualification;
+  coreMetrics: ResultCoreMetrics;
+  summary: ResultSummaryMetrics;
+  verification: ExamVerification;
+  attempt: { id: string; status: string; startedAt: string; submittedAt: string };
+  examType: string;
+  language: string;
+  examPolicy: {
+    assessmentType: string;
+    speed: ExamSpeed | null;
+    errors: ExamErrorAssessment | null;
+    marks: ExamMarks | null;
+    test: { durationSeconds?: number; passageWords?: number; categoryGroup?: "OPEN" | "RESERVED" | null };
+  };
+}
+
+export interface AnalyticsTimelinePoint {
+  minute: number;
+  interval: number;
+  startSeconds: number;
+  endSeconds: number;
+  intervalSeconds: number;
+  grossWpm?: number;
+  typedWords?: number;
+  correctWords?: number;
+  incorrectWords?: number;
+  correctWpm?: number;
+  wordAccuracy?: number;
+  accuracy?: number;
+}
+
+export interface AnalyticsMetric {
+  available: boolean;
+  unit?: string;
+  data?: Array<Record<string, string | number | undefined>>;
+  total?: number;
+}
+
+export interface TypingResultAnalytics {
+  attemptId: string;
+  resultId: string;
+  examId: string;
+  examType: string;
+  elapsedSeconds: number;
+  coreMetrics: ResultCoreMetrics;
+  summary: ResultSummaryMetrics;
+  analytics: {
+    metricType: string;
+    speedTimeline: AnalyticsTimelinePoint[];
+    intervalSeconds: number;
+    highestWpm: number | null;
+    averageWpm: number | null;
+    highestCpm: number | null;
+    averageCpm: number | null;
+    averageAccuracy: number | null;
+    averageWordAccuracy: number | null;
+    averageCharacterAccuracy: number | null;
+    available: boolean;
+    lowestWpm?: number | null;
+  };
+  charts: {
+    speedTrend: AnalyticsMetric;
+    accuracyTrend: AnalyticsMetric;
+    typingVolume: AnalyticsMetric;
+    correctVsIncorrect: AnalyticsMetric;
+    errorBreakdown: AnalyticsMetric;
+    accuracyBreakdown: AnalyticsMetric;
+    speedDistribution: AnalyticsMetric;
+    intervalPerformance: AnalyticsMetric;
+    speedSummary: {
+      available: boolean;
+      unit: string;
+      average: number | null;
+      highest: number | null;
+      lowest: number | null;
+    };
+  };
+  insights: {
+    fastestInterval: Record<string, unknown> | null;
+    slowestInterval: Record<string, unknown> | null;
+    accuracyTrend: string | null;
+  };
+}
+
+export interface StoredTypingAnalytics {
+  attemptId: string;
+  resultId: string;
+  analytics: TypingResultAnalytics["analytics"];
+}
+
+export interface TypingResultDetails {
+  attemptId: string;
+  type: "incorrect" | "missing" | "extra";
+  pagination: {
     page: number;
     limit: number;
     total: number;
     totalPages: number;
     hasNextPage: boolean;
-    hasPreviousPage: boolean;
   };
+  records: Array<{
+    unit: "WORD" | "CHARACTER";
+    type: "incorrect" | "missing" | "extra";
+    index: number;
+    expected: string | null;
+    typed: string | null;
+  }>;
 }
 
-// Existing API response alias.
-export type ApiResponse<T> = ApiEnvelope<T>;
+export interface CompleteResultViewResponse {
+  attemptId: string;
+  completed?: boolean;
+  [key: string]: unknown;
+}
 
 // ======================================================
 // START ATTEMPT
@@ -468,7 +407,7 @@ export type ApiResponse<T> = ApiEnvelope<T>;
 export interface StartAttemptPayload {
   examId: string;
   passageId: string;
-  categoryGroup?: CategoryGroup;
+  categoryGroup?: "OPEN" | "RESERVED";
 }
 
 export interface StartAttemptResponse {
@@ -478,28 +417,6 @@ export interface StartAttemptResponse {
   passageId?: string;
   startedAt?: string;
   durationSeconds?: number;
-  categoryGroup?: CategoryGroup | null;
-
-  [key: string]: unknown;
-}
-
-// ======================================================
-// SUBMIT ATTEMPT
-// ======================================================
-
-export interface SubmitAttemptPayload {
-  submissionId: string;
-  typedText: string;
-  performanceTimeline?: Array<{
-    elapsedSeconds: number;
-    typedText: string;
-  }>;
-}
-
-export interface SubmitAttemptResponse {
-  submissionId?: string;
-  result: TypingResult;
-  idempotent?: boolean;
-
+  categoryGroup?: "OPEN" | "RESERVED" | null;
   [key: string]: unknown;
 }
