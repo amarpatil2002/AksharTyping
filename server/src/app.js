@@ -3,10 +3,15 @@ import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
 
+//admin routes
 import adminAuthRoutes from "./modules/admin/admin-auth/adminAuth.routes.js";
-import authRoutes from "./modules/auth/auth.routes.js";
 import adminTypingExamRoutes from "./modules/akshar-ai-typing-module/routes/admin.routes.js";
+
+//user routes
+import authRoutes from "./modules/auth/auth.routes.js";
 import userTypingExamRoutes from "./modules/akshar-ai-typing-module/routes/user.routes.js";
+import userProfileRoutes from "./modules/user-profile/routes/userProfile.routes.js";
+// import userPreferenceRoutes from "./modules/user-profile/routes/userPreference.routes.js";
 
 import errorHandler from "./middleware/errorHandler.js";
 import { apiLimiter } from "./middleware/rateLimiters.js";
@@ -63,10 +68,12 @@ app.use("/api/v1/typing/admin", sessionMiddleware);
 
 //admin routes
 app.use("/api/v1/admin/auth", adminAuthRoutes);
-app.use("/api/v1/typing/admin", adminTypingExamRoutes);
+app.use("/api/v1/admin/typing", adminTypingExamRoutes);
 
 //user routes
 app.use("/api/v1/auth", authRoutes);
+app.use("/api/v1/user", userProfileRoutes);
+// app.use("/api/v1/user/preferences", userPreferenceRoutes);
 app.use("/api/v1/typing", userTypingExamRoutes);
 
 app.use(errorHandler);
