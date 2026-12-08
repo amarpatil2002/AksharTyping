@@ -12,6 +12,9 @@ import {
   XCircle,
   BarChart3,
   RefreshCw,
+  Lightbulb,
+  Printer,
+  Sparkles,
 } from "lucide-react";
 
 import { ROUTES } from "../../../app/config/routes";
@@ -59,6 +62,86 @@ type ResultPageCache = {
   attemptText: AttemptTextResponse | null;
   details: DetailCollection;
 };
+
+type StoredAttemptText = { expectedText: string; typedText: string };
+
+function attemptTextKey(attemptId: string) {
+  return `typing-result-text:${attemptId}`;
+}
+
+function readStoredAttemptText(attemptId: string): StoredAttemptText | null {
+  if (!attemptId || typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(attemptTextKey(attemptId));
+    return raw ? (JSON.parse(raw) as StoredAttemptText) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredAttemptText(attemptId: string, value: StoredAttemptText) {
+  if (!attemptId || typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      attemptTextKey(attemptId),
+      JSON.stringify(value),
+    );
+  } catch {
+    // Storage may be unavailable; the result page still works without it.
+  }
+}
+
+// Returns the first non-empty string, so an empty "" no longer blocks the fallbacks.
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+// Reads the passage texts from several possible API response shapes.
+function extractAttemptTexts(raw: unknown): {
+  expected: string;
+  typed: string;
+} {
+  const top = asRecord(raw);
+  const data = asRecord(top?.data);
+  const roots = [
+    top,
+    data,
+    asRecord(top?.attempt),
+    asRecord(data?.attempt),
+    asRecord(top?.result),
+    asRecord(data?.result),
+  ].filter((root): root is Record<string, unknown> => !!root);
+
+  const expected = firstText(
+    ...roots.flatMap((root) => [
+      root.originalText,
+      root.expectedText,
+      root.passageText,
+      root.referenceText,
+      asRecord(root.passage)?.text,
+      asRecord(root.passage)?.content,
+    ]),
+  );
+  const typed = firstText(
+    ...roots.flatMap((root) => [
+      root.typedText,
+      root.submittedText,
+      root.userText,
+      root.typed,
+      root.answer,
+    ]),
+  );
+  return { expected, typed };
+}
 
 function resultCacheKey(attemptId: string) {
   return `typing-result-review:${attemptId}`;
@@ -131,6 +214,21 @@ export function TypingResultPage() {
   );
   const [loading, setLoading] = useState(() => !readResultCache(attemptId));
   const [error, setError] = useState<string | null>(null);
+  const [storedText] = useState<StoredAttemptText | null>(() =>
+    readStoredAttemptText(attemptId),
+  );
+  const [passageFallback, setPassageFallback] = useState("");
+
+  // Keep the passage and typed text for this attempt, so the result still
+  // shows them when it is opened again without navigation state.
+  useEffect(() => {
+    if (state.expectedText?.trim() && state.typedText?.trim()) {
+      writeStoredAttemptText(attemptId, {
+        expectedText: state.expectedText,
+        typedText: state.typedText,
+      });
+    }
+  }, [attemptId, state.expectedText, state.typedText]);
 
   // Load summary, saved attempt text and every page of detailed error records.
   useEffect(() => {
@@ -221,12 +319,6 @@ export function TypingResultPage() {
   const core = summary?.coreMetrics.word ?? summary?.coreMetrics.hybrid?.word;
   const counts = summary?.summary.words;
   const passed = qualification?.passed ?? null;
-  const rawReasons: unknown = qualification?.reasons;
-  const reasons: string[] = Array.isArray(rawReasons)
-    ? rawReasons.filter(
-        (reason: unknown): reason is string => typeof reason === "string",
-      )
-    : [];
   const examName = state.examName ?? summary?.exam.name ?? "Typing Examination";
   const passageTitle =
     state.passageTitle ?? summary?.passage.title ?? "Typing Passage";
@@ -235,17 +327,38 @@ export function TypingResultPage() {
     core?.accuracy ??
     (counts?.typed ? (counts.correct / counts.typed) * 100 : null);
   const analyticsPath = `/typing-exams/${encodeURIComponent(examId)}/results/${encodeURIComponent(attemptId)}/analytics`;
-  const expectedText =
-    state.expectedText ??
-    attemptText?.originalText ??
-    attemptText?.attempt?.originalText ??
-    attemptText?.passage?.text ??
-    "";
-  const typedText =
-    state.typedText ??
-    attemptText?.typedText ??
-    attemptText?.attempt?.typedText ??
-    "";
+  const apiTexts = extractAttemptTexts(attemptText);
+  const expectedText = firstText(
+    state.expectedText,
+    storedText?.expectedText,
+    apiTexts.expected,
+    passageFallback,
+  );
+  const typedText = firstText(
+    state.typedText,
+    storedText?.typedText,
+    apiTexts.typed,
+  );
+  const passageTitleForLookup = summary?.passage.title ?? state.passageTitle;
+
+  // Last resort for the original passage: find it in the exam's passage list by title.
+  useEffect(() => {
+    if (expectedText || loading || !examId || !passageTitleForLookup) return;
+    let active = true;
+    typingExamApi
+      .getExamPassages(examId)
+      .then((passages) => {
+        if (!active) return;
+        const match = (passages as { title?: string; text?: string }[]).find(
+          (item) => item.title === passageTitleForLookup,
+        );
+        if (match?.text) setPassageFallback(match.text);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [expectedText, loading, examId, passageTitleForLookup]);
   const detailCounts = {
     incorrect: details.incorrect.length,
     missing: details.missing.length,
@@ -258,6 +371,116 @@ export function TypingResultPage() {
       ? [...details.incorrect, ...details.missing, ...details.extra]
       : details[activeErrorType]
   ).sort((a, b) => a.index - b.index);
+
+  const totalErrors = counts
+    ? counts.incorrect + counts.missing + counts.extra
+    : detailCounts.incorrect + detailCounts.missing + detailCounts.extra;
+  const expectedWords = counts?.expected ?? 0;
+  const typedWords = counts?.typed ?? 0;
+  const completion = expectedWords
+    ? Math.min(100, (typedWords / expectedWords) * 100)
+    : null;
+  const errorRate = expectedWords ? (totalErrors / expectedWords) * 100 : null;
+  const speedProgress =
+    speed?.value != null && speed?.required
+      ? Math.min(100, (speed.value / speed.required) * 100)
+      : null;
+  const wordParts = [
+    { label: "Correct", value: counts?.correct ?? 0, color: "#22b66b" },
+    { label: "Incorrect", value: counts?.incorrect ?? 0, color: "#ef4444" },
+    { label: "Missing", value: counts?.missing ?? 0, color: "#f59e0b" },
+    { label: "Extra", value: counts?.extra ?? 0, color: "#8b5cf6" },
+  ];
+  const wordPartsTotal = wordParts.reduce((sum, part) => sum + part.value, 0);
+
+  const allRecords = [
+    ...details.incorrect,
+    ...details.missing,
+    ...details.extra,
+  ];
+  const HEAT_SEGMENTS = 24;
+  const heatBase = Math.max(
+    expectedWords,
+    ...allRecords.map((r) => r.index),
+    1,
+  );
+  const heat = Array.from({ length: HEAT_SEGMENTS }, (_, seg) => ({
+    seg,
+    from: Math.floor((seg * heatBase) / HEAT_SEGMENTS) + 1,
+    to: Math.floor(((seg + 1) * heatBase) / HEAT_SEGMENTS),
+    count: 0,
+  }));
+  allRecords.forEach((record) => {
+    const seg = Math.min(
+      HEAT_SEGMENTS - 1,
+      Math.max(0, Math.floor(((record.index - 1) / heatBase) * HEAT_SEGMENTS)),
+    );
+    heat[seg].count += 1;
+  });
+  const heatMax = Math.max(1, ...heat.map((h) => h.count));
+  const worstSegment = heat.reduce(
+    (a, b) => (b.count > a.count ? b : a),
+    heat[0],
+  );
+
+  const insights: { tone: "good" | "warn" | "info"; text: string }[] = [];
+  if (speed?.value != null && speed.required != null) {
+    insights.push(
+      speed.value >= speed.required
+        ? {
+            tone: "good",
+            text: `Your speed is ${(speed.value - speed.required).toFixed(1)} ${speed.unit} above the required ${speed.required} ${speed.unit}.`,
+          }
+        : {
+            tone: "warn",
+            text: `You need ${(speed.required - speed.value).toFixed(1)} ${speed.unit} more to reach the required ${speed.required} ${speed.unit}.`,
+          },
+    );
+  }
+  if (completion != null && completion < 100) {
+    insights.push({
+      tone: "info",
+      text: `You typed ${completion.toFixed(0)}% of the passage. Finishing the whole passage avoids missing words.`,
+    });
+  }
+  if (totalErrors === 0) {
+    insights.push({
+      tone: "good",
+      text: "No word errors were recorded. Excellent control.",
+    });
+  } else {
+    const biggest = [
+      {
+        key: "incorrect",
+        n: detailCounts.incorrect || counts?.incorrect || 0,
+        text: "Incorrect words are your main issue. Slow down slightly and check each word.",
+      },
+      {
+        key: "missing",
+        n: detailCounts.missing || counts?.missing || 0,
+        text: "Missing words are your main issue. Read one phrase ahead so no word is skipped.",
+      },
+      {
+        key: "extra",
+        n: detailCounts.extra || counts?.extra || 0,
+        text: "Extra words are your main issue. Avoid repeated or double key presses.",
+      },
+    ].sort((a, b) => b.n - a.n)[0];
+    insights.push({ tone: "warn", text: biggest.text });
+    if (worstSegment.count > 1) {
+      const place =
+        worstSegment.seg < HEAT_SEGMENTS / 3
+          ? "first third"
+          : worstSegment.seg < (2 * HEAT_SEGMENTS) / 3
+            ? "middle"
+            : "last third";
+      insights.push({
+        tone: "info",
+        text: `Most mistakes were in the ${place} of the passage (words ${worstSegment.from}–${worstSegment.to}).`,
+      });
+    }
+  }
+  const visibleInsights = insights.slice(0, 4);
 
   if (loading)
     return (
@@ -298,77 +521,83 @@ export function TypingResultPage() {
         </Link>
 
         <section
-          className={`mb-3 flex flex-wrap items-center justify-between gap-4 rounded-2xl border px-4 py-4 sm:px-6 sm:py-4 ${passed === true ? "border-emerald-200 bg-gradient-to-r from-emerald-50 to-green-50" : passed === false ? "border-rose-200 bg-gradient-to-r from-rose-50 to-rose-50" : "border-amber-200 bg-amber-50"}`}
+          className={`relative mb-3 overflow-hidden rounded-3xl border p-5 sm:p-7 ${passed === true ? "border-emerald-200 bg-gradient-to-br from-emerald-50 via-white to-green-50" : passed === false ? "border-rose-200 bg-gradient-to-br from-rose-50 via-white to-orange-50" : "border-amber-200 bg-gradient-to-br from-amber-50 via-white to-yellow-50"}`}
         >
-          <div className="flex items-center gap-4">
-            <div
-              className={`grid h-16 w-16 place-items-center rounded-2xl ${passed === true ? "bg-emerald-100 text-emerald-600" : passed === false ? "bg-rose-100 text-rose-600" : "bg-amber-100 text-amber-600"}`}
-            >
-              {passed === true ? (
-                <CheckCircle2 size={38} />
-              ) : passed === false ? (
-                <XCircle size={38} />
-              ) : (
-                <AlertTriangle size={38} />
-              )}
-            </div>
-            <div>
-              <p
-                className={`text-2xl font-black sm:text-3xl ${passed === true ? "text-emerald-800" : passed === false ? "text-rose-800" : "text-amber-800"}`}
+          <div
+            className={`pointer-events-none absolute -right-12 -top-12 h-56 w-56 rounded-full opacity-30 blur-3xl ${passed === true ? "bg-emerald-300" : passed === false ? "bg-rose-300" : "bg-amber-300"}`}
+          />
+          <div className="relative flex flex-wrap items-center justify-between gap-6">
+            <div className="flex min-w-0 items-center gap-4">
+              <div
+                className={`grid h-16 w-16 shrink-0 place-items-center rounded-2xl shadow-sm ${passed === true ? "bg-emerald-100 text-emerald-600" : passed === false ? "bg-rose-100 text-rose-600" : "bg-amber-100 text-amber-600"}`}
               >
-                {passed === true
-                  ? "Qualified"
-                  : passed === false
-                    ? "Not Qualified"
-                    : "Result Not Calculated"}
-              </p>
-              <p className="mt-1 max-w-xl text-sm text-slate-600">
-                {passed === true
-                  ? "You have met the configured examination requirements."
-                  : passed === false
-                    ? "Review the criteria below to understand where you lost qualification."
-                    : "The available result data does not confirm qualification."}
-              </p>
+                {passed === true ? (
+                  <CheckCircle2 size={38} />
+                ) : passed === false ? (
+                  <XCircle size={38} />
+                ) : (
+                  <AlertTriangle size={38} />
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-black uppercase tracking-[.18em] text-slate-400">
+                  Your attempt report
+                </p>
+                <p
+                  className={`text-3xl font-black sm:text-4xl ${passed === true ? "text-emerald-800" : passed === false ? "text-rose-800" : "text-amber-800"}`}
+                >
+                  {passed === true
+                    ? "Qualified"
+                    : passed === false
+                      ? "Not Qualified"
+                      : "Result Not Calculated"}
+                </p>
+                <p className="mt-1 max-w-xl text-sm text-slate-600">
+                  {passed === true
+                    ? "You have met the configured examination requirements."
+                    : passed === false
+                      ? "Review the criteria below to understand where you lost qualification."
+                      : "The available result data does not confirm qualification."}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-5">
+              <ScoreRing
+                value={speedProgress}
+                center={speed?.value != null ? speed.value.toFixed(0) : "—"}
+                caption={`${speed?.unit ?? "WPM"}${speed?.required != null ? ` · target ${speed.required}` : ""}`}
+                color="#2563eb"
+              />
+              <ScoreRing
+                value={accuracy}
+                center={accuracy != null ? `${Math.round(accuracy)}%` : "—"}
+                caption="Accuracy"
+                color="#22b66b"
+              />
             </div>
           </div>
-          <div className="flex items-center gap-3 text-amber-500">
-            <Award size={48} />
-            <span className="text-xs font-black uppercase tracking-widest text-slate-500">
-              Your attempt report
+          <div className="relative mt-5 flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
+            <span className="rounded-full border border-slate-200 bg-white/80 px-3 py-1.5">
+              {examName}
             </span>
-          </div>
-        </section>
-
-        <section className="mb-3 grid gap-2.5 md:grid-cols-2">
-          <div className="rounded-2xl border border-blue-100 bg-white px-5 py-4 shadow-[0_4px_18px_rgba(91,61,180,0.06)]">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3 text-sm">
-              <span className="font-bold text-slate-500">Exam</span>
-              <span className="text-right font-black text-slate-900">
-                {examName}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-3 pt-3 text-sm">
-              <span className="font-bold text-slate-500">Passage</span>
-              <span className="text-right font-semibold text-slate-800">
-                {passageTitle}
-              </span>
-            </div>
-          </div>
-          <div className="rounded-2xl border border-blue-100 bg-white px-5 py-4 shadow-[0_4px_18px_rgba(91,61,180,0.06)]">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3 text-sm">
-              <span className="font-bold text-slate-500">Attempted on</span>
-              <span className="text-right font-semibold text-slate-800">
-                {summary?.submittedAt
-                  ? new Date(summary.submittedAt).toLocaleString()
-                  : "Date not available"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-3 pt-3 text-sm">
-              <span className="font-bold text-slate-500">Duration</span>
-              <span className="text-right font-semibold text-slate-800">
-                {formatDuration(elapsed)}
-              </span>
-            </div>
+            <span className="rounded-full border border-slate-200 bg-white/80 px-3 py-1.5">
+              {passageTitle}
+            </span>
+            <span className="rounded-full border border-slate-200 bg-white/80 px-3 py-1.5">
+              {summary?.submittedAt
+                ? new Date(summary.submittedAt).toLocaleString()
+                : "Date not available"}
+            </span>
+            <span className="rounded-full border border-slate-200 bg-white/80 px-3 py-1.5">
+              Duration {formatDuration(elapsed)}
+            </span>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-slate-700 transition hover:bg-slate-50 print:hidden"
+            >
+              <Printer size={13} /> Print result
+            </button>
           </div>
         </section>
 
@@ -386,18 +615,23 @@ export function TypingResultPage() {
                 ? `Required ${speed.required} ${speed.unit}`
                 : "Speed threshold not supplied"
             }
+            progress={speedProgress}
+            accent="#2563eb"
           />
           <Metric
             icon={<Target />}
             label="Accuracy"
             value={accuracy != null ? `${accuracy.toFixed(1)}%` : "—"}
             detail="Based on available word metrics"
+            progress={accuracy}
+            accent="#22b66b"
           />
           <Metric
             icon={<Clock3 />}
             label="Time taken"
             value={formatDuration(elapsed)}
             detail="Recorded attempt duration"
+            accent="#8b5cf6"
           />
           <Metric
             icon={<Award />}
@@ -412,76 +646,199 @@ export function TypingResultPage() {
                 ? `Minimum ${marks.minimumPassingMarks}`
                 : "Marks not available"
             }
+            progress={
+              marks?.obtained != null && marks?.maximum
+                ? Math.min(100, (marks.obtained / marks.maximum) * 100)
+                : null
+            }
+            accent="#f59e0b"
           />
         </section>
 
-        <section className="mb-5 grid gap-5 lg:grid-cols-[1.1fr_.9fr]">
+        <section className="mb-3 grid gap-3 lg:grid-cols-[1.1fr_.9fr]">
           <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-[0_4px_18px_rgba(91,61,180,0.06)] sm:p-6">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="text-blue-700" />
-              <h2 className="text-lg font-black">Qualification criteria</h2>
-            </div>
-            <div className="mt-4 space-y-2">
-              <Criterion
-                label="Minimum typing speed"
-                passed={qualification?.speedPassed ?? speed?.passed ?? null}
-              />
-              <Criterion
-                label="Error limit"
-                passed={qualification?.errorPassed ?? null}
-              />
-              <Criterion
-                label="Minimum marks"
-                passed={qualification?.marksPassed ?? marks?.passed ?? null}
-              />
-              <Criterion
-                label="Attempt status"
-                passed={summary?.attempt.status === "SUBMITTED" ? true : null}
-              />
-            </div>
-            {reasons.length > 0 && (
-              <div className="mt-4 rounded-2xl bg-rose-50 p-4">
-                <p className="text-sm font-black text-rose-800">
-                  Areas to improve
-                </p>
-                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-rose-700">
-                  {reasons.map((reason, i) => (
-                    <li key={`${reason}-${i}`}>
-                      {reason.replace(/_/gu, " ").toLowerCase()}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {error && (
-              <p className="mt-3 text-xs text-amber-700">
-                Some summary details could not be loaded: {error}
-              </p>
-            )}
-          </div>
-          <div className="flex flex-col justify-center rounded-2xl border border-blue-100 bg-white p-5 shadow-[0_4px_18px_rgba(91,61,180,0.06)] sm:p-6">
-            <div className="flex items-center gap-2">
               <BarChart3 className="text-blue-700" />
-              <h2 className="text-lg font-black">Explore your performance</h2>
+              <h2 className="text-lg font-black">Your words at a glance</h2>
             </div>
-            <p className="mt-2 text-sm leading-6 text-slate-500">
-              Open your detailed report to inspect speed changes, accuracy,
-              typing volume, error patterns, and interval-by-interval
-              performance.
+            <p className="mt-1 text-sm text-slate-500">
+              How the words in this attempt were scored.
             </p>
-            <Link
-              to={analyticsPath}
-              state={location.state}
-              className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-blue-600 px-5 py-3.5 text-sm font-black text-white shadow-lg shadow-blue-200 transition hover:-translate-y-0.5"
-            >
-              View Detailed Analytics <TrendingUp size={17} />
-            </Link>
-            <Link
-              to={ROUTES.typingExamPassageList(examId)}
-              className="mt-3 inline-flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white px-5 py-3 text-sm font-bold text-blue-700 hover:bg-blue-50"
-            >
-              Practice another passage <RefreshCw size={16} />
-            </Link>
+            <div className="mt-4 flex h-4 w-full overflow-hidden rounded-full bg-slate-100">
+              {wordParts.map((part) =>
+                part.value > 0 && wordPartsTotal > 0 ? (
+                  <div
+                    key={part.label}
+                    title={`${part.label}: ${part.value}`}
+                    style={{
+                      width: `${(part.value / wordPartsTotal) * 100}%`,
+                      backgroundColor: part.color,
+                    }}
+                  />
+                ) : null,
+              )}
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {wordParts.map((part) => (
+                <div
+                  key={part.label}
+                  className="rounded-xl bg-slate-50 px-3 py-2.5"
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
+                    <i
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: part.color }}
+                    />
+                    {part.label}
+                  </div>
+                  <p className="mt-0.5 text-xl font-black text-slate-900">
+                    {part.value}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    {wordPartsTotal
+                      ? `${((part.value / wordPartsTotal) * 100).toFixed(1)}%`
+                      : "—"}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
+              <div className="rounded-xl border border-slate-100 px-2 py-2">
+                <strong className="block text-base font-black text-slate-900">
+                  {typedWords} / {expectedWords || "—"}
+                </strong>
+                <span className="font-bold text-slate-400">Words typed</span>
+              </div>
+              <div className="rounded-xl border border-slate-100 px-2 py-2">
+                <strong className="block text-base font-black text-slate-900">
+                  {completion != null ? `${completion.toFixed(0)}%` : "—"}
+                </strong>
+                <span className="font-bold text-slate-400">Completion</span>
+              </div>
+              <div className="rounded-xl border border-slate-100 px-2 py-2">
+                <strong className="block text-base font-black text-slate-900">
+                  {errorRate != null ? `${errorRate.toFixed(1)}%` : "—"}
+                </strong>
+                <span className="font-bold text-slate-400">Error rate</span>
+              </div>
+            </div>
+
+            <div className="mt-5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black text-slate-800">
+                  Where the mistakes happened
+                </h3>
+                <span className="text-[11px] text-slate-400">
+                  Start to end of passage
+                </span>
+              </div>
+              {detailsLoading ? (
+                <div className="mt-2 h-8 animate-pulse rounded-lg bg-slate-100" />
+              ) : (
+                <>
+                  <div className="mt-2 grid grid-cols-[repeat(24,minmax(0,1fr))] gap-1">
+                    {heat.map((cell) => (
+                      <div
+                        key={cell.seg}
+                        title={`Words ${cell.from}–${cell.to}: ${cell.count} mistake${cell.count === 1 ? "" : "s"}`}
+                        className="h-14 rounded-md"
+                        style={{
+                          backgroundColor: cell.count
+                            ? `rgba(239, 68, 68, ${0.2 + (cell.count / heatMax) * 0.8})`
+                            : "#eef2f7",
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <div className="mt-1 flex justify-between text-[10px] font-semibold text-slate-400">
+                    <span>Start</span>
+                    <span>Middle</span>
+                    <span>End</span>
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
+                    {["First third", "Middle", "Last third"].map(
+                      (label, part) => (
+                        <div
+                          key={label}
+                          className="rounded-xl bg-slate-50 px-2 py-2"
+                        >
+                          <strong className="block text-base font-black text-slate-900">
+                            {heat
+                              .slice(
+                                (part * HEAT_SEGMENTS) / 3,
+                                ((part + 1) * HEAT_SEGMENTS) / 3,
+                              )
+                              .reduce((sum, cell) => sum + cell.count, 0)}
+                          </strong>
+                          <span className="font-bold text-slate-400">
+                            {label}
+                          </span>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                  <p className="mt-2 text-[11px] text-slate-400">
+                    Darker red means more mistakes in that part of the passage.
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3">
+            <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-[0_4px_18px_rgba(91,61,180,0.06)] sm:p-6">
+              <div className="flex items-center gap-2">
+                <Lightbulb className="text-amber-500" />
+                <h2 className="text-lg font-black">Quick insights</h2>
+              </div>
+              <ul className="mt-3 space-y-2">
+                {visibleInsights.map((item) => (
+                  <li
+                    key={item.text}
+                    className="flex gap-3 rounded-xl bg-slate-50 px-3 py-2.5"
+                  >
+                    <span
+                      className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full text-white ${item.tone === "good" ? "bg-[#22b66b]" : item.tone === "warn" ? "bg-amber-500" : "bg-blue-500"}`}
+                    >
+                      {item.tone === "good" ? (
+                        <CheckCircle2 size={14} />
+                      ) : item.tone === "warn" ? (
+                        <AlertTriangle size={13} />
+                      ) : (
+                        <Sparkles size={13} />
+                      )}
+                    </span>
+                    <p className="text-sm leading-6 text-slate-600">
+                      {item.text}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="flex flex-1 flex-col justify-center rounded-2xl border border-blue-100 bg-white p-5 shadow-[0_4px_18px_rgba(91,61,180,0.06)] sm:p-6">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="text-blue-700" />
+                <h2 className="text-lg font-black">Explore your performance</h2>
+              </div>
+              <p className="mt-2 text-sm leading-6 text-slate-500">
+                Open your detailed report to inspect speed changes, accuracy,
+                typing volume, error patterns, and interval-by-interval
+                performance.
+              </p>
+              <Link
+                to={analyticsPath}
+                state={location.state}
+                className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-blue-600 px-5 py-3.5 text-sm font-black text-white shadow-lg shadow-blue-200 transition hover:-translate-y-0.5"
+              >
+                View Detailed Analytics <TrendingUp size={17} />
+              </Link>
+              <Link
+                to={ROUTES.typingExamPassageList(examId)}
+                className="mt-3 inline-flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white px-5 py-3 text-sm font-bold text-blue-700 hover:bg-blue-50"
+              >
+                Practice another passage <RefreshCw size={16} />
+              </Link>
+            </div>
           </div>
         </section>
 
@@ -545,29 +902,44 @@ export function TypingResultPage() {
             <div className="mt-4 rounded-xl bg-slate-50 p-5 text-sm text-slate-500">
               Loading all word-level corrections…
             </div>
-          ) : expectedText && typedText ? (
-            <div className="mt-4 grid gap-4 xl:grid-cols-2">
-              <PassageReviewPanel
-                title="Original passage"
-                subtitle="Reference text"
-                text={expectedText}
-                side="expected"
-                details={details}
-              />
-              <PassageReviewPanel
-                title="Your typed passage"
-                subtitle="Your submitted text"
-                text={typedText}
-                side="typed"
-                details={details}
-              />
-            </div>
+          ) : expectedText || typedText ? (
+            <>
+              <div
+                className={`mt-4 grid gap-4 ${expectedText && typedText ? "xl:grid-cols-2" : ""}`}
+              >
+                {expectedText && (
+                  <PassageReviewPanel
+                    title="Original passage"
+                    subtitle="Reference text"
+                    text={expectedText}
+                    side="expected"
+                    details={details}
+                  />
+                )}
+                {typedText && (
+                  <PassageReviewPanel
+                    title="Your typed passage"
+                    subtitle="Your submitted text"
+                    text={typedText}
+                    side="typed"
+                    details={details}
+                  />
+                )}
+              </div>
+              {(!expectedText || !typedText) && (
+                <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                  The {!expectedText ? "original" : "typed"} passage text is not
+                  available for this attempt, so only the{" "}
+                  {!expectedText ? "typed" : "original"} passage is shown.
+                </p>
+              )}
+            </>
           ) : (
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-              The original or typed passage text is not available. Make sure the
-              attempt response includes <code>originalText</code> and{" "}
-              <code>typedText</code>, or pass both values in the navigation
-              state when opening this result.
+              The original and typed passage text could not be loaded for this
+              attempt. Open the result right after submitting, or make sure the
+              attempt API returns <code>originalText</code> and{" "}
+              <code>typedText</code>.
             </div>
           )}
 
@@ -614,9 +986,9 @@ export function TypingResultPage() {
               Loading correction records…
             </p>
           ) : visibleErrorRecords.length ? (
-            <div className="overflow-x-auto">
+            <div className="max-h-[460px] overflow-auto">
               <table className="w-full min-w-[560px] text-left text-sm">
-                <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
                   <tr>
                     <th className="px-5 py-3">Position</th>
                     <th className="px-5 py-3">Error type</th>
@@ -683,42 +1055,69 @@ function Metric({
   label,
   value,
   detail,
+  progress,
+  accent = "#2563eb",
 }: {
   icon: ReactNode;
   label: string;
   value: string;
   detail: string;
+  progress?: number | null;
+  accent?: string;
 }) {
   return (
-    <div className="rounded-2xl border border-blue-100 bg-white p-3.5 shadow-[0_4px_14px_rgba(37,99,235,0.06)] sm:p-4">
-      <div className="flex items-center gap-2 text-blue-700">
-        {icon}
+    <div className="rounded-2xl border border-blue-100 bg-white p-4 shadow-[0_4px_14px_rgba(37,99,235,0.06)] transition hover:-translate-y-0.5 hover:shadow-[0_8px_22px_rgba(37,99,235,0.10)]">
+      <div className="flex items-center gap-2.5">
+        <span
+          className="grid h-9 w-9 place-items-center rounded-xl text-white [&>svg]:h-[18px] [&>svg]:w-[18px]"
+          style={{ backgroundColor: accent }}
+        >
+          {icon}
+        </span>
         <span className="text-xs font-bold text-slate-500">{label}</span>
       </div>
       <p className="mt-3 text-2xl font-black">{value}</p>
-      <p className="mt-1 text-xs text-slate-500">{detail}</p>
+      {progress != null && (
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
+          <div
+            className="h-full rounded-full"
+            style={{
+              width: `${Math.max(0, Math.min(100, progress))}%`,
+              backgroundColor: accent,
+            }}
+          />
+        </div>
+      )}
+      <p className="mt-1.5 text-xs text-slate-500">{detail}</p>
     </div>
   );
 }
-function Criterion({
-  label,
-  passed,
+
+function ScoreRing({
+  value,
+  center,
+  caption,
+  color,
 }: {
-  label: string;
-  passed: boolean | null;
+  value: number | null;
+  center: string;
+  caption: string;
+  color: string;
 }) {
+  const safe = value == null ? 0 : Math.max(0, Math.min(100, value));
   return (
-    <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-4 py-3 text-sm">
-      <span className="font-medium text-slate-600">{label}</span>
-      <span
-        className={`font-black ${passed === true ? "text-emerald-600" : passed === false ? "text-rose-600" : "text-slate-400"}`}
+    <div className="text-center">
+      <div
+        className="grid h-[88px] w-[88px] place-items-center rounded-full"
+        style={{
+          background: `conic-gradient(${color} ${safe * 3.6}deg, #e5eaf2 0deg)`,
+        }}
       >
-        {passed === true
-          ? "Met"
-          : passed === false
-            ? "Not met"
-            : "Not provided"}
-      </span>
+        <div className="grid h-[70px] w-[70px] place-items-center rounded-full bg-white text-lg font-black text-slate-900">
+          {center}
+        </div>
+      </div>
+      <p className="mt-1.5 text-[11px] font-bold text-slate-500">{caption}</p>
     </div>
   );
 }

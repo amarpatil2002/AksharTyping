@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -19,13 +19,22 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  LabelList,
+  PolarAngleAxis,
+  PolarGrid,
+  PolarRadiusAxis,
   Pie,
   PieChart,
+  Radar,
+  RadarChart,
   ReferenceLine,
   ResponsiveContainer,
+  Scatter,
+  ScatterChart,
   Tooltip,
   XAxis,
   YAxis,
+  ZAxis,
 } from "recharts";
 
 import { ROUTES } from "../../../app/config/routes";
@@ -46,6 +55,15 @@ const COLORS = {
   text: "#263449",
   muted: "#8994a5",
   grid: "#e9edf3",
+  yellow: "#f5b82e",
+  orange: "#f4553a",
+  sky: "#2f8cf0",
+};
+
+// Optional per-minute fields. Used only if the analytics API returns them.
+type TimelinePointExtras = {
+  missingWords?: number | null;
+  extraWords?: number | null;
 };
 
 type TimelineRow = {
@@ -54,11 +72,14 @@ type TimelineRow = {
   grossWpm: number | null;
   correctWpm: number | null;
   errors: number;
+  missing: number | null;
+  extra: number | null;
   accuracy: number | null;
 };
 
 export function TypingResultAnalyticsPage() {
   const { examId = "", attemptId = "" } = useParams();
+  const location = useLocation();
   const [summary, setSummary] = useState<TypingResultSummary | null>(null);
   const [analytics, setAnalytics] = useState<TypingResultAnalytics | null>(
     null,
@@ -137,14 +158,19 @@ export function TypingResultAnalyticsPage() {
 
   const timelineRows = useMemo<TimelineRow[]>(
     () =>
-      timeline.map((point: AnalyticsTimelinePoint, index) => ({
-        minute: `${point.minute ?? index}m`,
-        minuteValue: point.minute ?? index,
-        grossWpm: point.grossWpm ?? null,
-        correctWpm: point.correctWpm ?? null,
-        errors: point.incorrectWords ?? 0,
-        accuracy: point.wordAccuracy ?? point.accuracy ?? null,
-      })),
+      timeline.map((rawPoint: AnalyticsTimelinePoint, index) => {
+        const point = rawPoint as AnalyticsTimelinePoint & TimelinePointExtras;
+        return {
+          minute: `${point.minute ?? index}m`,
+          minuteValue: point.minute ?? index,
+          grossWpm: point.grossWpm ?? null,
+          correctWpm: point.correctWpm ?? null,
+          errors: point.incorrectWords ?? 0,
+          missing: point.missingWords ?? null,
+          extra: point.extraWords ?? null,
+          accuracy: point.wordAccuracy ?? point.accuracy ?? null,
+        };
+      }),
     [timeline],
   );
 
@@ -184,6 +210,203 @@ export function TypingResultAnalyticsPage() {
     { name: "Average", value: speed ?? 0, color: COLORS.blue },
     { name: "Highest", value: highestSpeed ?? 0, color: COLORS.green },
   ].filter((item) => item.value > 0);
+
+  const ERROR_LANES = [
+    { key: "incorrect", label: "Incorrect", lane: 3, color: COLORS.red },
+    { key: "missing", label: "Missing", lane: 2, color: COLORS.amber },
+    { key: "extra", label: "Extra", lane: 1, color: COLORS.purple },
+  ] as const;
+  const scatterSeries = ERROR_LANES.map((lane) => ({
+    ...lane,
+    data: timelineRows.flatMap((row) => {
+      const count =
+        lane.key === "incorrect"
+          ? row.errors
+          : lane.key === "missing"
+            ? row.missing
+            : row.extra;
+      return count && count > 0
+        ? [{ x: row.minuteValue, y: lane.lane, count, type: lane.label }]
+        : [];
+    }),
+  }));
+  const scatterTotal = scatterSeries.reduce(
+    (sum, series) => sum + series.data.length,
+    0,
+  );
+  const hasMissingExtra = timelineRows.some(
+    (row) => row.missing != null || row.extra != null,
+  );
+  const minuteValues = timelineRows.map((row) => row.minuteValue);
+  const minuteMin = minuteValues.length ? Math.min(...minuteValues) : 0;
+  const minuteMax = minuteValues.length ? Math.max(...minuteValues) : 1;
+  const xMax = Math.max(1, minuteMax);
+  const xStep = xMax > 15 ? Math.ceil(xMax / 15) : 1;
+  const xTicks = Array.from(
+    { length: Math.floor(xMax / xStep) + 1 },
+    (_, i) => i * xStep,
+  );
+  const requiredSpeed = summary?.examPolicy.speed?.required ?? null;
+  const speedUnit = summary?.examPolicy.speed?.unit ?? "WPM";
+  const perMinuteSpeed = timelineRows.map((row) => ({
+    ...row,
+    speedValue: row.correctWpm ?? row.grossWpm,
+  }));
+  const lostRows = timelineRows
+    .filter((row) => row.grossWpm != null && row.correctWpm != null)
+    .map((row) => ({
+      minute: row.minute,
+      correct: row.correctWpm as number,
+      lost: Math.max(0, (row.grossWpm as number) - (row.correctWpm as number)),
+    }));
+  const avgGross = mean(
+    timelineRows
+      .map((row) => row.grossWpm)
+      .filter((value): value is number => value != null),
+  );
+  const avgLost = mean(lostRows.map((row) => row.lost));
+  const halves = (() => {
+    const values = timelineRows
+      .map((row) => row.correctWpm ?? row.grossWpm)
+      .filter((value): value is number => value != null);
+    if (values.length < 4) return null;
+    const mid = Math.floor(values.length / 2);
+    return {
+      first: mean(values.slice(0, mid)),
+      second: mean(values.slice(mid)),
+    };
+  })();
+  const bestAccuracy = accuracyTimeline.length
+    ? accuracyTimeline.reduce((a, b) =>
+        (b.accuracy ?? 0) > (a.accuracy ?? 0) ? b : a,
+      )
+    : null;
+  const lowestAccuracy = accuracyTimeline.length
+    ? accuracyTimeline.reduce((a, b) =>
+        (b.accuracy ?? 101) < (a.accuracy ?? 101) ? b : a,
+      )
+    : null;
+  const mistakeByMinute = new Map<number, number>();
+  scatterSeries.forEach((series) =>
+    series.data.forEach((point) =>
+      mistakeByMinute.set(
+        point.x,
+        (mistakeByMinute.get(point.x) ?? 0) + point.count,
+      ),
+    ),
+  );
+  const worstMinute =
+    Array.from(mistakeByMinute.entries()).sort((a, b) => b[1] - a[1])[0] ??
+    null;
+  const laneTotals = {
+    incorrect: counts?.incorrect ?? 0,
+    missing: counts?.missing ?? 0,
+    extra: counts?.extra ?? 0,
+  };
+  const laneName: Record<number, string> = {
+    3: `Incorrect (${laneTotals.incorrect})`,
+    2: `Missing (${laneTotals.missing})`,
+    1: `Extra (${laneTotals.extra})`,
+  };
+  const commonLane = ERROR_LANES.map((lane) => ({
+    label: lane.label,
+    total: laneTotals[lane.key],
+  })).sort((a, b) => b.total - a.total)[0];
+  const gapRows = [
+    { label: "Your net speed", value: speed, color: COLORS.sky },
+    {
+      label: "If mistakes were fixed",
+      value: avgGross > 0 ? avgGross : null,
+      color: COLORS.green,
+    },
+    { label: "Required speed", value: requiredSpeed, color: COLORS.amber },
+  ].filter(
+    (row): row is { label: string; value: number; color: string } =>
+      row.value != null && row.value > 0,
+  );
+  const gapMax = Math.max(1, ...gapRows.map((row) => row.value));
+  const tips: {
+    tone: "good" | "warn" | "info";
+    title: string;
+    text: string;
+  }[] = [];
+  if (speed != null && requiredSpeed != null) {
+    tips.push(
+      speed < requiredSpeed
+        ? {
+            tone: "warn",
+            title: `Gain ${(requiredSpeed - speed).toFixed(1)} ${speedUnit}`,
+            text: `Your net speed is below the ${requiredSpeed} ${speedUnit} target. Practise short timed passages daily.`,
+          }
+        : {
+            tone: "good",
+            title: `${(speed - requiredSpeed).toFixed(1)} ${speedUnit} above target`,
+            text: "Keep this margin in the real exam so one bad minute does not fail you.",
+          },
+    );
+  }
+  if (avgLost >= 1) {
+    tips.push({
+      tone: "warn",
+      title: `Mistakes cost ~${avgLost.toFixed(1)} ${speedUnit}`,
+      text: "Fixing errors lifts net speed more than typing faster. Slow down slightly and keep accuracy high.",
+    });
+  }
+  if (laneTotals.missing > 0) {
+    tips.push({
+      tone: "info",
+      title: `${laneTotals.missing} missing words`,
+      text: "Read one phrase ahead and check the line before moving on so no word is skipped.",
+    });
+  }
+  if (laneTotals.extra > 0) {
+    tips.push({
+      tone: "info",
+      title: `${laneTotals.extra} extra words`,
+      text: "Avoid repeated or double key presses. Type with a calm, even rhythm.",
+    });
+  }
+  if (laneTotals.incorrect > 0) {
+    tips.push({
+      tone: "info",
+      title: `${laneTotals.incorrect} incorrect words`,
+      text: "Note the words you mistyped and practise them separately.",
+    });
+  }
+  if (consistency != null && consistency < 80) {
+    tips.push({
+      tone: "warn",
+      title: "Uneven speed",
+      text: "Your speed changed a lot between minutes. Aim for a steady pace instead of bursts.",
+    });
+  }
+  if (halves && halves.second <= halves.first - 3) {
+    tips.push({
+      tone: "warn",
+      title: "Speed dropped later",
+      text: "You slowed down in the second half. Build stamina with full-length timed tests.",
+    });
+  } else if (halves && halves.first <= halves.second - 3) {
+    tips.push({
+      tone: "info",
+      title: "Slow start",
+      text: "You warmed up late. Type a short practice passage before the real test.",
+    });
+  }
+  if (!tips.length) {
+    tips.push({
+      tone: "good",
+      title: "Strong attempt",
+      text: "Keep practising regularly to hold this level.",
+    });
+  }
+  const visibleTips = tips.slice(0, 5);
+  const radarData = [
+    { metric: "Speed", value: Math.round(speedProgress ?? 0) },
+    { metric: "Accuracy", value: Math.round(accuracy ?? 0) },
+    { metric: "Consistency", value: Math.round(consistency ?? 0) },
+    { metric: "Completion", value: Math.round(completion ?? 0) },
+  ];
 
   const copyResult = useCallback(async () => {
     if (!summary) return;
@@ -286,6 +509,7 @@ export function TypingResultAnalyticsPage() {
           </p>
           <Link
             to={ROUTES.typingExamResult(examId, attemptId)}
+            state={location.state}
             className="mt-5 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700"
           >
             <ArrowLeft size={16} /> Back to result
@@ -300,11 +524,12 @@ export function TypingResultAnalyticsPage() {
 
   return (
     <main className="min-h-screen bg-[#f5f7fa] px-3 py-4 text-[#263449] sm:px-5 lg:px-7">
-      <div className="mx-auto max-w-[1440px]">
+      <div className="mx-auto max-w-[1180px]">
         <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <Link
               to={ROUTES.typingExamResult(examId, attemptId)}
+              state={location.state}
               className="inline-flex items-center gap-2 text-xs font-semibold text-slate-500 transition hover:text-blue-700"
             >
               <ArrowLeft size={15} /> Back to result
@@ -406,101 +631,149 @@ export function TypingResultAnalyticsPage() {
                   Recorded typing speed throughout the attempt
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-500">
-                <LegendDot color={COLORS.blue} label="Gross WPM" />
-                <LegendDot color={COLORS.green} label="Correct WPM" />
-                {summary.examPolicy.speed?.required != null && (
-                  <LegendDot
-                    color={COLORS.green}
-                    label={`Target ${summary.examPolicy.speed.required}`}
-                  />
-                )}
-              </div>
+              <span className="rounded-full bg-slate-50 px-3 py-1 text-[11px] font-semibold text-slate-500">
+                {timelineRows.length} intervals
+              </span>
             </div>
             {timelineRows.length > 1 ? (
-              <div className="h-[230px] w-full sm:h-[255px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart
-                    data={timelineRows}
-                    margin={{ top: 12, right: 12, left: -18, bottom: 0 }}
-                  >
-                    <defs>
-                      <linearGradient
-                        id="grossWpmFill"
-                        x1="0"
-                        y1="0"
-                        x2="0"
-                        y2="1"
-                      >
-                        <stop
-                          offset="0%"
-                          stopColor={COLORS.blue}
-                          stopOpacity={0.2}
-                        />
-                        <stop
-                          offset="100%"
-                          stopColor={COLORS.blue}
-                          stopOpacity={0.015}
-                        />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid
-                      stroke={COLORS.grid}
-                      strokeDasharray="3 4"
-                      vertical={false}
-                    />
-                    <XAxis
-                      dataKey="minute"
-                      tick={{ fontSize: 10, fill: COLORS.muted }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 10, fill: COLORS.muted }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        border: "1px solid #e6ebf2",
-                        borderRadius: 10,
-                        fontSize: 12,
-                      }}
-                      formatter={(value, name) => [
-                        `${Number(value).toFixed(1)} WPM`,
-                        name === "grossWpm" ? "Gross speed" : "Correct speed",
-                      ]}
-                    />
-                    {summary.examPolicy.speed?.required != null && (
-                      <ReferenceLine
-                        y={summary.examPolicy.speed.required}
-                        stroke={COLORS.green}
-                        strokeDasharray="5 5"
+              <>
+                <div className="h-[270px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={timelineRows}
+                      margin={{ top: 16, right: 16, left: -12, bottom: 0 }}
+                    >
+                      <defs>
+                        {[
+                          ["gross", COLORS.yellow],
+                          ["correct", COLORS.sky],
+                          ["errs", COLORS.orange],
+                        ].map(([id, color]) => (
+                          <linearGradient
+                            key={id}
+                            id={`speedFill-${id}`}
+                            x1="0"
+                            y1="0"
+                            x2="0"
+                            y2="1"
+                          >
+                            <stop
+                              offset="0%"
+                              stopColor={color}
+                              stopOpacity={0.28}
+                            />
+                            <stop
+                              offset="100%"
+                              stopColor={color}
+                              stopOpacity={0.03}
+                            />
+                          </linearGradient>
+                        ))}
+                      </defs>
+                      <CartesianGrid stroke="#eef1f6" vertical={false} />
+                      <XAxis
+                        type="number"
+                        dataKey="minuteValue"
+                        domain={[0, xMax]}
+                        ticks={xTicks}
+                        tickFormatter={(value) => `${value}m`}
+                        tick={{
+                          fontSize: 11,
+                          fill: COLORS.text,
+                          fontWeight: 700,
+                        }}
+                        axisLine={{ stroke: COLORS.text, strokeWidth: 2 }}
+                        tickLine={false}
                       />
-                    )}
-                    <Area
-                      type="monotone"
-                      dataKey="grossWpm"
-                      name="grossWpm"
-                      stroke={COLORS.blue}
-                      strokeWidth={2.7}
-                      fill="url(#grossWpmFill)"
-                      connectNulls
-                      activeDot={{ r: 5 }}
+                      <YAxis
+                        tick={{
+                          fontSize: 11,
+                          fill: COLORS.text,
+                          fontWeight: 700,
+                        }}
+                        axisLine={{ stroke: COLORS.text, strokeWidth: 2 }}
+                        tickLine={false}
+                        allowDecimals={false}
+                      />
+                      <Tooltip
+                        content={<ChartTooltip />}
+                        cursor={{ stroke: "#c9d1de", strokeDasharray: "4 4" }}
+                      />
+                      {summary.examPolicy.speed?.required != null && (
+                        <ReferenceLine
+                          y={summary.examPolicy.speed.required}
+                          stroke={COLORS.green}
+                          strokeDasharray="5 5"
+                          label={{
+                            value: `Target ${summary.examPolicy.speed.required}`,
+                            position: "insideTopRight",
+                            fontSize: 10,
+                            fill: COLORS.green,
+                            fontWeight: 700,
+                          }}
+                        />
+                      )}
+                      <Area
+                        type="linear"
+                        dataKey="grossWpm"
+                        name="Gross WPM"
+                        stroke={COLORS.yellow}
+                        strokeWidth={2.5}
+                        fill="url(#speedFill-gross)"
+                        dot={makeDot("circle", COLORS.yellow)}
+                        activeDot={{ r: 6 }}
+                        connectNulls
+                      />
+                      <Area
+                        type="linear"
+                        dataKey="correctWpm"
+                        name="Correct WPM"
+                        stroke={COLORS.sky}
+                        strokeWidth={2.5}
+                        fill="url(#speedFill-correct)"
+                        dot={makeDot("square", COLORS.sky)}
+                        activeDot={{ r: 6 }}
+                        connectNulls
+                      />
+                      <Area
+                        type="linear"
+                        dataKey="errors"
+                        name="Errors / min"
+                        stroke={COLORS.orange}
+                        strokeWidth={2}
+                        fill="url(#speedFill-errs)"
+                        dot={makeDot("diamond", COLORS.orange)}
+                        activeDot={{ r: 6 }}
+                        connectNulls
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-5 text-[11px] font-semibold text-slate-600">
+                  <LegendMark
+                    shape="circle"
+                    color={COLORS.yellow}
+                    label="Gross WPM"
+                  />
+                  <LegendMark
+                    shape="square"
+                    color={COLORS.sky}
+                    label="Correct WPM"
+                  />
+                  <LegendMark
+                    shape="diamond"
+                    color={COLORS.orange}
+                    label="Errors / min"
+                  />
+                  {summary.examPolicy.speed?.required != null && (
+                    <LegendMark
+                      shape="dash"
+                      color={COLORS.green}
+                      label={`Target ${summary.examPolicy.speed.required}`}
                     />
-                    <Area
-                      type="monotone"
-                      dataKey="correctWpm"
-                      name="correctWpm"
-                      stroke={COLORS.green}
-                      strokeWidth={2}
-                      fill="none"
-                      connectNulls
-                      activeDot={{ r: 4 }}
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
+                  )}
+                </div>
+              </>
             ) : (
               <ChartEmpty message="A speed trend will appear when the attempt contains at least two recorded intervals." />
             )}
@@ -591,7 +864,7 @@ export function TypingResultAnalyticsPage() {
             </div>
             {nonZeroWordBreakdown.length ? (
               <div className="grid min-h-[220px] grid-cols-[minmax(0,1fr)_minmax(110px,0.8fr)] items-center gap-2">
-                <div className="h-[220px] min-w-0">
+                <div className="relative h-[220px] min-w-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
@@ -600,15 +873,27 @@ export function TypingResultAnalyticsPage() {
                         nameKey="name"
                         innerRadius="58%"
                         outerRadius="84%"
-                        paddingAngle={3}
+                        paddingAngle={4}
+                        cornerRadius={6}
+                        stroke="none"
                       >
                         {nonZeroWordBreakdown.map((item) => (
                           <Cell key={item.name} fill={item.color} />
                         ))}
                       </Pie>
-                      <Tooltip />
+                      <Tooltip content={<ChartTooltip />} />
                     </PieChart>
                   </ResponsiveContainer>
+                  <div className="pointer-events-none absolute inset-0 grid place-items-center text-center">
+                    <div>
+                      <strong className="block text-2xl font-black text-slate-900">
+                        {accuracy != null ? `${Math.round(accuracy)}%` : "—"}
+                      </strong>
+                      <span className="text-[10px] font-bold tracking-[0.1em] text-slate-400">
+                        ACCURACY
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <div className="space-y-3">
                   {wordBreakdown.map((item) => (
@@ -636,95 +921,62 @@ export function TypingResultAnalyticsPage() {
           <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
             <div className="mb-3">
               <h2 className="text-sm font-extrabold text-slate-800">
-                Speed comparison
+                Performance profile
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                Lowest, average and highest recorded speed
+                Speed, accuracy, consistency and completion on a 0–100 scale
               </p>
             </div>
-            {speedComparison.length ? (
-              <div className="h-[230px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={speedComparison}
-                    margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
-                  >
-                    <CartesianGrid
-                      stroke={COLORS.grid}
-                      strokeDasharray="3 4"
-                      vertical={false}
-                    />
-                    <XAxis
-                      dataKey="name"
-                      tick={{ fontSize: 11, fill: COLORS.muted }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 10, fill: COLORS.muted }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      formatter={(value) => [
-                        `${Number(value).toFixed(1)} ${summary.examPolicy.speed?.unit ?? "WPM"}`,
-                        "Speed",
-                      ]}
-                    />
-                    <Bar dataKey="value" radius={[6, 6, 0, 0]} maxBarSize={56}>
-                      {speedComparison.map((item) => (
-                        <Cell key={item.name} fill={item.color} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            ) : (
-              <ChartEmpty message="Speed comparison is unavailable because no speed values were returned." />
-            )}
+            <div className="h-[240px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <RadarChart data={radarData} outerRadius="72%">
+                  <PolarGrid stroke={COLORS.grid} />
+                  <PolarAngleAxis
+                    dataKey="metric"
+                    tick={{ fontSize: 11, fill: COLORS.text, fontWeight: 700 }}
+                  />
+                  <PolarRadiusAxis
+                    angle={90}
+                    domain={[0, 100]}
+                    tick={false}
+                    axisLine={false}
+                  />
+                  <Radar
+                    dataKey="value"
+                    name="Score"
+                    stroke={COLORS.sky}
+                    fill={COLORS.sky}
+                    fillOpacity={0.22}
+                    strokeWidth={2.5}
+                    dot={{ r: 3.5, fillOpacity: 1 }}
+                  />
+                  <Tooltip
+                    formatter={(value) => [`${Number(value)}%`, "Score"]}
+                  />
+                </RadarChart>
+              </ResponsiveContainer>
+            </div>
           </section>
 
-          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5 lg:col-span-2">
+          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
             <div className="mb-3">
               <h2 className="text-sm font-extrabold text-slate-800">
-                Accuracy trend
+                Speed vs target by minute
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                Recorded word accuracy across the test intervals
+                {requiredSpeed != null
+                  ? `Green bars reached the ${requiredSpeed} ${speedUnit} target. Orange bars did not.`
+                  : "Correct speed in each minute"}
               </p>
             </div>
-            {accuracyTimeline.length > 1 ? (
-              <div className="h-[210px] w-full">
+            {timelineRows.length > 1 ? (
+              <div className="h-[220px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart
-                    data={accuracyTimeline}
-                    margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
+                  <BarChart
+                    data={perMinuteSpeed}
+                    margin={{ top: 16, right: 52, left: -18, bottom: 0 }}
                   >
-                    <defs>
-                      <linearGradient
-                        id="accuracyFill"
-                        x1="0"
-                        y1="0"
-                        x2="0"
-                        y2="1"
-                      >
-                        <stop
-                          offset="0%"
-                          stopColor={COLORS.green}
-                          stopOpacity={0.2}
-                        />
-                        <stop
-                          offset="100%"
-                          stopColor={COLORS.green}
-                          stopOpacity={0.015}
-                        />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid
-                      stroke={COLORS.grid}
-                      strokeDasharray="3 4"
-                      vertical={false}
-                    />
+                    <CartesianGrid stroke="#eef1f6" vertical={false} />
                     <XAxis
                       dataKey="minute"
                       tick={{ fontSize: 10, fill: COLORS.muted }}
@@ -732,31 +984,445 @@ export function TypingResultAnalyticsPage() {
                       tickLine={false}
                     />
                     <YAxis
-                      domain={[0, 100]}
-                      tickFormatter={(value) => `${value}%`}
                       tick={{ fontSize: 10, fill: COLORS.muted }}
                       axisLine={false}
                       tickLine={false}
+                      allowDecimals={false}
                     />
                     <Tooltip
-                      formatter={(value) => [
-                        `${Number(value).toFixed(1)}%`,
-                        "Accuracy",
-                      ]}
+                      content={<ChartTooltip />}
+                      cursor={{ fill: "#f3f6fb" }}
                     />
-                    <Area
-                      type="monotone"
-                      dataKey="accuracy"
-                      stroke={COLORS.green}
-                      strokeWidth={2.5}
-                      fill="url(#accuracyFill)"
-                      connectNulls
-                    />
-                  </AreaChart>
+                    {requiredSpeed != null && (
+                      <ReferenceLine
+                        y={requiredSpeed}
+                        stroke={COLORS.green}
+                        strokeDasharray="5 5"
+                        label={{
+                          value: `Target ${requiredSpeed}`,
+                          position: "right",
+                          fontSize: 10,
+                          fill: COLORS.green,
+                          fontWeight: 700,
+                        }}
+                      />
+                    )}
+                    <Bar
+                      dataKey="speedValue"
+                      name="Correct WPM"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={34}
+                    >
+                      {perMinuteSpeed.map((row) => (
+                        <Cell
+                          key={row.minute}
+                          fill={
+                            requiredSpeed == null
+                              ? COLORS.sky
+                              : (row.speedValue ?? 0) >= requiredSpeed
+                                ? COLORS.green
+                                : COLORS.amber
+                          }
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
                 </ResponsiveContainer>
               </div>
             ) : (
+              <ChartEmpty message="Speed by minute appears when the attempt contains at least two recorded intervals." />
+            )}
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              {speedComparison.map((item) => (
+                <div
+                  key={item.name}
+                  className="rounded-lg bg-slate-50 px-3 py-2 text-center"
+                >
+                  <strong
+                    className="block text-base font-black"
+                    style={{ color: item.color }}
+                  >
+                    {item.value.toFixed(1)}
+                  </strong>
+                  <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                    {item.name.toUpperCase()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
+            <div className="mb-3">
+              <h2 className="text-sm font-extrabold text-slate-800">
+                Accuracy by minute
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                How much of your typing was correct in each minute
+              </p>
+            </div>
+            {accuracyTimeline.length > 1 ? (
+              <>
+                <div className="h-[220px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={accuracyTimeline}
+                      margin={{ top: 16, right: 64, left: -12, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient
+                          id="accuracyFillV3"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="0%"
+                            stopColor={COLORS.green}
+                            stopOpacity={0.3}
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor={COLORS.green}
+                            stopOpacity={0.02}
+                          />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke="#eef1f6" vertical={false} />
+                      <XAxis
+                        type="number"
+                        dataKey="minuteValue"
+                        domain={[0, xMax]}
+                        ticks={xTicks}
+                        tickFormatter={(value) => `${value}m`}
+                        tick={{ fontSize: 10, fill: COLORS.muted }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        domain={[0, 100]}
+                        ticks={[0, 25, 50, 75, 100]}
+                        tickFormatter={(value) => `${value}%`}
+                        tick={{ fontSize: 10, fill: COLORS.muted }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <Tooltip content={<ChartTooltip />} />
+                      {accuracy != null && (
+                        <ReferenceLine
+                          y={accuracy}
+                          stroke={COLORS.green}
+                          strokeDasharray="5 5"
+                          label={{
+                            value: `Avg ${accuracy.toFixed(1)}%`,
+                            position: "right",
+                            fontSize: 10,
+                            fill: COLORS.green,
+                            fontWeight: 700,
+                          }}
+                        />
+                      )}
+                      <Area
+                        type="monotone"
+                        dataKey="accuracy"
+                        name="Accuracy"
+                        stroke={COLORS.green}
+                        strokeWidth={2.5}
+                        fill="url(#accuracyFillV3)"
+                        dot={makeDot("circle", COLORS.green)}
+                        connectNulls
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <div className="rounded-lg bg-emerald-50/70 px-3 py-2 text-center">
+                    <strong className="block text-base font-black text-emerald-600">
+                      {bestAccuracy?.accuracy?.toFixed(1)}%
+                    </strong>
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                      BEST MINUTE · {bestAccuracy?.minute.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-rose-50/70 px-3 py-2 text-center">
+                    <strong className="block text-base font-black text-rose-600">
+                      {lowestAccuracy?.accuracy?.toFixed(1)}%
+                    </strong>
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                      LOWEST MINUTE · {lowestAccuracy?.minute.toUpperCase()}
+                    </span>
+                  </div>
+                </div>
+              </>
+            ) : (
               <ChartEmpty message="Accuracy trend appears when at least two accuracy timeline points are recorded." />
+            )}
+          </section>
+
+          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
+            <div className="mb-3">
+              <h2 className="text-sm font-extrabold text-slate-800">
+                Where your speed is lost
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Each bar is your gross speed: correct part plus the part lost to
+                mistakes
+              </p>
+            </div>
+            {lostRows.length > 1 ? (
+              <>
+                <div className="h-[300px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={lostRows}
+                      margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
+                    >
+                      <CartesianGrid stroke="#eef1f6" vertical={false} />
+                      <XAxis
+                        dataKey="minute"
+                        tick={{ fontSize: 10, fill: COLORS.muted }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fill: COLORS.muted }}
+                        axisLine={false}
+                        tickLine={false}
+                        allowDecimals={false}
+                      />
+                      <Tooltip
+                        content={<ChartTooltip />}
+                        cursor={{ fill: "#f3f6fb" }}
+                      />
+                      <Bar
+                        dataKey="correct"
+                        name="Correct WPM"
+                        stackId="speed"
+                        fill={COLORS.green}
+                        maxBarSize={34}
+                      />
+                      <Bar
+                        dataKey="lost"
+                        name="Lost to mistakes (WPM)"
+                        stackId="speed"
+                        fill={COLORS.orange}
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={34}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-5 text-[11px] font-semibold text-slate-600">
+                  <LegendMark
+                    shape="square"
+                    color={COLORS.green}
+                    label="Correct speed"
+                  />
+                  <LegendMark
+                    shape="square"
+                    color={COLORS.orange}
+                    label="Lost to mistakes"
+                  />
+                </div>
+                <p className="mt-2 text-center text-xs text-slate-500">
+                  {avgLost >= 0.5
+                    ? `Fixing mistakes could add about ${avgLost.toFixed(1)} ${speedUnit} to your net speed.`
+                    : "Almost no speed was lost to mistakes. Great control."}
+                </p>
+              </>
+            ) : (
+              <ChartEmpty message="Needs gross and correct speed for at least two intervals." />
+            )}
+          </section>
+
+          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
+            <div className="mb-3">
+              <h2 className="text-sm font-extrabold text-slate-800">
+                How to improve your speed
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Suggestions based on this attempt
+              </p>
+            </div>
+            {gapRows.length > 1 && (
+              <div className="mb-4 space-y-3">
+                {gapRows.map((row) => (
+                  <BreakdownBar
+                    key={row.label}
+                    label={row.label}
+                    value={(row.value / gapMax) * 100}
+                    display={`${row.value.toFixed(1)} ${speedUnit}`}
+                    color={row.color}
+                  />
+                ))}
+              </div>
+            )}
+            <ul className="space-y-2.5">
+              {visibleTips.map((tip) => (
+                <li
+                  key={tip.title}
+                  className="flex gap-3 rounded-lg bg-slate-50 px-3 py-2.5"
+                >
+                  <span
+                    className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full text-white ${tip.tone === "good" ? "bg-[#22b66b]" : tip.tone === "warn" ? "bg-amber-500" : "bg-blue-500"}`}
+                  >
+                    {tip.tone === "good" ? (
+                      <CheckCircle2 size={14} />
+                    ) : tip.tone === "warn" ? (
+                      <AlertTriangle size={13} />
+                    ) : (
+                      <Target size={13} />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-800">
+                      {tip.title}
+                    </div>
+                    <p className="text-xs leading-5 text-slate-500">
+                      {tip.text}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5 lg:col-span-2">
+            <div className="mb-3">
+              <h2 className="text-sm font-extrabold text-slate-800">
+                Mistake timeline
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Which minutes had incorrect, missing or extra words, and how
+                many. Bigger dots mean more words.
+              </p>
+            </div>
+            {scatterTotal > 0 ? (
+              <>
+                <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="rounded-lg bg-slate-50 px-3 py-2">
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                      TOTAL MISTAKES
+                    </span>
+                    <strong className="block text-lg font-black text-slate-900">
+                      {totalErrors} words
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 px-3 py-2">
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                      WORST MINUTE
+                    </span>
+                    <strong className="block text-lg font-black text-slate-900">
+                      {worstMinute
+                        ? `Minute ${worstMinute[0]} (${worstMinute[1]} words)`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 px-3 py-2">
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                      MOST COMMON
+                    </span>
+                    <strong className="block text-lg font-black text-slate-900">
+                      {commonLane && commonLane.total > 0
+                        ? `${commonLane.label} (${commonLane.total})`
+                        : "—"}
+                    </strong>
+                  </div>
+                </div>
+                <div className="h-[250px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ScatterChart
+                      margin={{ top: 12, right: 24, left: 4, bottom: 0 }}
+                    >
+                      <CartesianGrid
+                        stroke={COLORS.grid}
+                        strokeDasharray="3 4"
+                      />
+                      <XAxis
+                        type="number"
+                        dataKey="x"
+                        name="Minute"
+                        domain={[0, xMax + 0.5]}
+                        ticks={xTicks}
+                        allowDecimals={false}
+                        tickFormatter={(value) => `${value}m`}
+                        tick={{ fontSize: 10, fill: COLORS.muted }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        type="number"
+                        dataKey="y"
+                        domain={[0.5, 3.5]}
+                        ticks={[1, 2, 3]}
+                        tickFormatter={(value) => laneName[value] ?? ""}
+                        width={104}
+                        tick={{
+                          fontSize: 11,
+                          fill: COLORS.text,
+                          fontWeight: 700,
+                        }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <ZAxis type="number" dataKey="count" range={[170, 620]} />
+                      <Tooltip
+                        cursor={{ strokeDasharray: "3 3" }}
+                        content={<ScatterTooltip />}
+                      />
+                      {scatterSeries.map((series) =>
+                        series.data.length ? (
+                          <Scatter
+                            key={series.key}
+                            name={series.label}
+                            data={series.data}
+                            fill={series.color}
+                            fillOpacity={0.88}
+                            stroke="#ffffff"
+                            strokeWidth={2}
+                          >
+                            <LabelList
+                              dataKey="count"
+                              position="center"
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 800,
+                                fill: "#ffffff",
+                              }}
+                            />
+                          </Scatter>
+                        ) : null,
+                      )}
+                    </ScatterChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-5 text-[11px] font-semibold text-slate-600">
+                  {ERROR_LANES.map((lane) => (
+                    <LegendMark
+                      key={lane.key}
+                      shape="circle"
+                      color={lane.color}
+                      label={lane.label}
+                    />
+                  ))}
+                </div>
+                {!hasMissingExtra && (
+                  <p className="mt-2 text-center text-[11px] text-slate-400">
+                    Missing and extra words per minute were not returned for
+                    this attempt, so only incorrect words are plotted. Totals in
+                    the left labels come from the result summary.
+                  </p>
+                )}
+              </>
+            ) : (
+              <ChartEmpty
+                message={
+                  totalErrors === 0
+                    ? "No incorrect, missing or extra words were recorded. A clean attempt."
+                    : "Per-minute mistake details were not returned for this attempt."
+                }
+              />
             )}
           </section>
         </section>
@@ -800,6 +1466,7 @@ export function TypingResultAnalyticsPage() {
             </button>
             <Link
               to={ROUTES.typingExamResult(examId, attemptId)}
+              state={location.state}
               className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-blue-700"
             >
               <ArrowLeft size={14} /> Back to result
@@ -947,4 +1614,178 @@ function formatElapsed(seconds: number): string {
   const minutes = Math.floor(safe / 60);
   const remaining = safe % 60;
   return `${minutes}:${String(remaining).padStart(2, "0")}`;
+}
+
+type TipEntry = {
+  name?: string | number;
+  value?: number | string;
+  color?: string;
+  stroke?: string;
+  fill?: string;
+  payload?: Record<string, unknown>;
+};
+
+function formatTipValue(name: string, value: number | string | undefined) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "—";
+  if (name.includes("WPM")) return `${num.toFixed(1)} WPM`;
+  if (name.includes("Accuracy")) return `${num.toFixed(1)}%`;
+  return Number.isInteger(num) ? String(num) : num.toFixed(1);
+}
+
+function ChartTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<TipEntry>;
+  label?: string | number;
+}) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur">
+      {label != null && label !== "" && (
+        <div className="mb-1 font-extrabold text-slate-800">{label}</div>
+      )}
+      {payload.map((entry, index) => {
+        const name = String(entry.name ?? "");
+        const color = entry.color ?? entry.stroke ?? entry.fill ?? COLORS.blue;
+        return (
+          <div
+            key={`${name}-${index}`}
+            className="flex items-center gap-2 py-0.5 text-slate-600"
+          >
+            <i
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: color }}
+            />
+            <span>{name}</span>
+            <strong className="ml-auto pl-3 text-slate-900">
+              {formatTipValue(name, entry.value)}
+            </strong>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ScatterTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<TipEntry>;
+}) {
+  const point = payload?.[0]?.payload as
+    | { x: number; count: number; type: string }
+    | undefined;
+  if (!active || !point) return null;
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur">
+      <div className="font-extrabold text-slate-800">Minute {point.x}</div>
+      <div className="mt-0.5 text-slate-600">
+        {point.type} words:{" "}
+        <strong className="text-slate-900">{point.count}</strong>
+      </div>
+    </div>
+  );
+}
+
+type MarkShape = "circle" | "square" | "diamond" | "dash";
+
+function MarkSvg({ shape, color }: { shape: MarkShape; color: string }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+      {shape === "circle" && <circle cx="7" cy="7" r="4.5" fill={color} />}
+      {shape === "square" && (
+        <rect x="2.5" y="2.5" width="9" height="9" fill={color} />
+      )}
+      {shape === "diamond" && (
+        <path d="M7 1.5 12.5 7 7 12.5 1.5 7Z" fill={color} />
+      )}
+      {shape === "dash" && (
+        <line
+          x1="1"
+          y1="7"
+          x2="13"
+          y2="7"
+          stroke={color}
+          strokeWidth="2"
+          strokeDasharray="3 2"
+        />
+      )}
+    </svg>
+  );
+}
+
+function LegendMark({
+  shape,
+  color,
+  label,
+}: {
+  shape: MarkShape;
+  color: string;
+  label: string;
+}) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <MarkSvg shape={shape} color={color} />
+      {label}
+    </span>
+  );
+}
+
+function makeDot(shape: Exclude<MarkShape, "dash">, color: string) {
+  return function Dot(props: { cx?: number; cy?: number }) {
+    const { cx, cy } = props;
+    if (
+      cx == null ||
+      cy == null ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy)
+    ) {
+      return <g />;
+    }
+    if (shape === "square") {
+      return (
+        <rect
+          x={cx - 4}
+          y={cy - 4}
+          width={8}
+          height={8}
+          fill={color}
+          stroke="#fff"
+          strokeWidth={1.5}
+        />
+      );
+    }
+    if (shape === "diamond") {
+      return (
+        <path
+          d={`M${cx} ${cy - 5.5}L${cx + 5.5} ${cy}L${cx} ${cy + 5.5}L${cx - 5.5} ${cy}Z`}
+          fill={color}
+          stroke="#fff"
+          strokeWidth={1.5}
+        />
+      );
+    }
+    return (
+      <circle
+        cx={cx}
+        cy={cy}
+        r={4.5}
+        fill={color}
+        stroke="#fff"
+        strokeWidth={1.5}
+      />
+    );
+  };
+}
+
+function mean(values: number[]): number {
+  return values.length
+    ? values.reduce((sum, value) => sum + value, 0) / values.length
+    : 0;
 }
