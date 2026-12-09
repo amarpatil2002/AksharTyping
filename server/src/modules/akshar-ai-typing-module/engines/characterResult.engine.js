@@ -3,90 +3,204 @@
 /**
  * Akshar AI - Core Character Result Engine
  *
- * Responsible only for generic CHARACTER-based typing metrics.
+ * Exam-independent CHARACTER typing metrics and analytics.
  *
- * Responsible for:
- *   - Expected character count
- *   - Typed character count
- *   - Correct character count
- *   - Incorrect character count
- *   - Missing character count
- *   - Extra character count
- *   - Error details with indexes
- *   - Accuracy
- *   - Gross CPM
- *   - Correct CPM
- *   - Elapsed time
- *   - Optional performance timeline
+ * Calculates:
+ * - Unicode grapheme-based character comparison
+ * - Correct, incorrect, missing and extra characters
+ * - Character-level alignment and error positions
+ * - Expected-text and typed-text accuracy
+ * - Completion and error percentages
+ * - Gross CPM and correct CPM
+ * - Error frequency and distribution
+ * - Passage-position analytics
+ * - Cumulative performance timeline
+ * - Speed and accuracy consistency
+ * - Input event analytics and event replay validation
  *
- * NOT responsible for:
- *   - Exam-specific marks
- *   - Pass/fail
- *   - Minimum CPM/WPM
- *   - Exam qualification
- *   - Negative marking
- *   - Official exam formulas
- *   - Exam-specific scoring
+ * Does not calculate exam-specific marks, pass/fail,
+ * minimum CPM/WPM, qualification or negative marking.
  */
 
-const CORE_CHARACTER_ENGINE_VERSION = "1.3.0";
-
-const graphemeSegmenter =
-  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-    ? new Intl.Segmenter(undefined, {
-        granularity: "grapheme",
-      })
-    : null;
+/* -------------------------------------------------------------------------- */
+/* DEFAULTS AND LIMITS                                                        */
+/* -------------------------------------------------------------------------- */
 
 const DEFAULT_OPTIONS = Object.freeze({
   caseSensitive: false,
   punctuationSensitive: true,
   whitespaceSensitive: true,
+  countWhitespace: true,
   locale: undefined,
 
-  /**
-   * When true, whitespace participates in character comparison.
-   * When false, whitespace is removed before comparison.
-   */
-  countWhitespace: true,
+  frequencyLimit: 10,
+  positionSections: 4,
+
+  pauseThresholdMs: 5000,
+
+  maxTextLength: 50000,
+  maxTimelineSnapshots: 100,
+  maxInputEvents: 20000,
+
+  // Dynamic-programming alignment uses O(N * M) time.
+  // Requests exceeding this limit are rejected safely.
+  maxAlignmentCells: 4000000,
 });
 
-/**
- * Safely round a finite number.
- */
-function round(value, places = 2) {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
+const CHARACTER_ERROR_TYPES = Object.freeze({
+  INCORRECT: "incorrect",
+  MISSING: "missing",
+  EXTRA: "extra",
+});
+
+const ROUNDING_PLACES = 2;
+
+/* -------------------------------------------------------------------------- */
+/* BASIC UTILITIES                                                            */
+/* -------------------------------------------------------------------------- */
+
+function round(value, places = ROUNDING_PLACES) {
+  if (!Number.isFinite(value)) return 0;
 
   const factor = 10 ** places;
 
-  const rounded = Math.round((value + Number.EPSILON) * factor) / factor;
-
-  return Number.isFinite(rounded) ? rounded : 0;
+  return Number(
+    (Math.round((value + Number.EPSILON) * factor) / factor).toFixed(places),
+  );
 }
 
-/**
- * Clamp a number to a range.
- */
 function clamp(value, min, max) {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
+  if (!Number.isFinite(value)) return min;
 
   return Math.min(Math.max(value, min), max);
 }
 
+function percentage(numerator, denominator) {
+  if (!denominator) return 0;
+
+  return round(clamp((numerator / denominator) * 100, 0, 100));
+}
+
+function assertText(value, name, maxLength) {
+  if (typeof value !== "string") {
+    throw new TypeError(`${name} must be a string`);
+  }
+
+  if (value.length > maxLength) {
+    throw new RangeError(`${name} exceeds the maximum allowed length`);
+  }
+}
+
+function normalizeElapsedSeconds(value) {
+  const seconds = Number(value);
+
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return 0;
+  }
+
+  return seconds;
+}
+
+function validateOptions(options) {
+  if (
+    options === null ||
+    typeof options !== "object" ||
+    Array.isArray(options)
+  ) {
+    return false;
+  }
+
+  for (const field of [
+    "caseSensitive",
+    "punctuationSensitive",
+    "whitespaceSensitive",
+    "countWhitespace",
+  ]) {
+    if (options[field] !== undefined && typeof options[field] !== "boolean") {
+      return false;
+    }
+  }
+
+  if (
+    options.frequencyLimit !== undefined &&
+    (!Number.isInteger(options.frequencyLimit) ||
+      options.frequencyLimit < 1 ||
+      options.frequencyLimit > 100)
+  ) {
+    return false;
+  }
+
+  if (
+    options.positionSections !== undefined &&
+    (!Number.isInteger(options.positionSections) ||
+      options.positionSections < 1 ||
+      options.positionSections > 10)
+  ) {
+    return false;
+  }
+
+  if (options.locale !== undefined && typeof options.locale !== "string") {
+    return false;
+  }
+
+  if (
+    options.pauseThresholdMs !== undefined &&
+    (!Number.isFinite(options.pauseThresholdMs) || options.pauseThresholdMs < 0)
+  ) {
+    return false;
+  }
+
+  for (const field of [
+    "maxTextLength",
+    "maxTimelineSnapshots",
+    "maxInputEvents",
+    "maxAlignmentCells",
+  ]) {
+    if (
+      options[field] !== undefined &&
+      (!Number.isInteger(options[field]) || options[field] < 1)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/* -------------------------------------------------------------------------- */
+/* UNICODE GRAPHEME SEGMENTATION                                              */
+/* -------------------------------------------------------------------------- */
+
 /**
- * Normalize text for character comparison.
+ * Browser input event offsets are UTF-16 offsets.
  *
- * Rules:
- * - Unicode NFC normalization
- * - Optional case normalization
- * - Optional punctuation/symbol normalization
- * - Whitespace normalization
- * - Optional whitespace removal
+ * Character comparison and character indexes use grapheme clusters.
+ * These are intentionally different coordinate systems.
  */
+function characters(text, locale) {
+  const value = String(text ?? "");
+
+  if (typeof Intl.Segmenter === "function") {
+    const segmenter = new Intl.Segmenter(locale || "und", {
+      granularity: "grapheme",
+    });
+
+    return Array.from(segmenter.segment(value), ({ segment }) => segment);
+  }
+
+  // Fallback preserves surrogate pairs but is not fully grapheme-aware.
+  // Production deployments should use a Node runtime with Intl.Segmenter.
+  return Array.from(value);
+}
+
+function countCharacters(text, locale) {
+  return characters(text, locale).length;
+}
+
+/* -------------------------------------------------------------------------- */
+/* NORMALIZATION                                                              */
+/* -------------------------------------------------------------------------- */
+
 function normalize(text, options = {}) {
   const config = {
     ...DEFAULT_OPTIONS,
@@ -100,21 +214,14 @@ function normalize(text, options = {}) {
   }
 
   if (!config.punctuationSensitive) {
-    value = value.replace(/[\p{P}\p{S}]/gu, " ");
+    value = value.replace(/[\p{P}\p{S}]/gu, "");
   }
 
-  /*
-   * Character exams normally preserve whitespace
-   * when countWhitespace=true.
-   *
-   * Newlines/tabs/etc. are normalized to spaces so
-   * platform differences do not create artificial
-   * character mismatches.
-   */
-  if (config.whitespaceSensitive === false) {
-    value = value.replace(/\s+/gu, " ").trim();
-  } else {
-    value = value.replace(/\s+/gu, " ");
+  // Normalize tabs, line breaks and repeated whitespace.
+  value = value.replace(/\s+/gu, " ");
+
+  if (!config.whitespaceSensitive) {
+    value = value.trim();
   }
 
   if (!config.countWhitespace) {
@@ -124,68 +231,35 @@ function normalize(text, options = {}) {
   return value;
 }
 
-/**
- * Convert text into user-perceived Unicode characters.
- *
- * Intl.Segmenter with grapheme granularity is preferred
- * because Indic scripts and combining marks can represent
- * a visible character using multiple Unicode code points.
- *
- * Array.from() is the fallback and is still safer than
- * UTF-16 indexing because it does not split surrogate pairs.
- */
-function characters(text) {
-  const value = String(text ?? "");
+/* -------------------------------------------------------------------------- */
+/* CHARACTER ALIGNMENT                                                        */
+/*                                                                            */
+/* Operations:                                                                */
+/* 0 = MATCH                                                                  */
+/* 1 = INCORRECT / SUBSTITUTE                                                 */
+/* 2 = MISSING                                                                */
+/* 3 = EXTRA                                                                  */
+/*                                                                            */
+/* Uses two DP rows for distance calculation and a compact operation matrix  */
+/* for backtracking.                                                          */
+/* -------------------------------------------------------------------------- */
 
-  if (graphemeSegmenter) {
-    return Array.from(
-      graphemeSegmenter.segment(value),
-      ({ segment }) => segment,
-    );
-  }
+function compareCharacters(expected, typed, options = {}) {
+  const expectedCharacters = characters(expected, options.locale);
 
-  return Array.from(value);
-}
-
-/**
- * Compare character sequences using edit-distance alignment.
- *
- * Operations:
- *   0 = MATCH
- *   1 = SUBSTITUTE
- *   2 = DELETE / MISSING
- *   3 = INSERT / EXTRA
- *
- * Error details:
- *
- * incorrect:
- *   {
- *     index,
- *     expected,
- *     typed
- *   }
- *
- * missing:
- *   {
- *     index,
- *     character
- *   }
- *
- * extra:
- *   {
- *     index,
- *     character
- *   }
- *
- * The index is 1-based for frontend/user display.
- */
-function compareCharacters(expected, typed) {
-  const expectedCharacters = characters(expected);
-  const typedCharacters = characters(typed);
+  const typedCharacters = characters(typed, options.locale);
 
   const expectedCount = expectedCharacters.length;
-
   const typedCount = typedCharacters.length;
+
+  const maxAlignmentCells =
+    options.maxAlignmentCells ?? DEFAULT_OPTIONS.maxAlignmentCells;
+
+  if ((expectedCount + 1) * (typedCount + 1) > maxAlignmentCells) {
+    throw new RangeError(
+      "Character alignment exceeds the configured resource limit",
+    );
+  }
 
   if (expectedCount === 0 && typedCount === 0) {
     return {
@@ -204,34 +278,14 @@ function compareCharacters(expected, typed) {
     };
   }
 
-  /*
-   * Two-row dynamic programming.
-   */
-  let previous = new Array(typedCount + 1);
+  let previous = new Uint32Array(typedCount + 1);
+  let current = new Uint32Array(typedCount + 1);
 
-  let current = new Array(typedCount + 1);
-
-  /*
-   * Operations are stored for deterministic
-   * backtracking.
-   *
-   * 0 = MATCH
-   * 1 = SUBSTITUTE
-   * 2 = MISSING
-   * 3 = EXTRA
-   */
   const operations = Array.from(
-    {
-      length: expectedCount + 1,
-    },
+    { length: expectedCount + 1 },
     () => new Uint8Array(typedCount + 1),
   );
 
-  /*
-   * Empty expected text -> typed text.
-   *
-   * Every typed character is EXTRA.
-   */
   for (let j = 0; j <= typedCount; j += 1) {
     previous[j] = j;
 
@@ -240,57 +294,38 @@ function compareCharacters(expected, typed) {
     }
   }
 
-  /*
-   * Build DP matrix.
-   */
   for (let i = 1; i <= expectedCount; i += 1) {
     current[0] = i;
-
-    /*
-     * Expected character -> empty typed text
-     * means MISSING.
-     */
     operations[i][0] = 2;
 
     for (let j = 1; j <= typedCount; j += 1) {
       const expectedChar = expectedCharacters[i - 1];
-
       const typedChar = typedCharacters[j - 1];
 
-      const substitutionCost = expectedChar === typedChar ? 0 : 1;
+      const same = expectedChar === typedChar;
 
-      const substituteCost = previous[j - 1] + substitutionCost;
+      const substitutionCost = previous[j - 1] + (same ? 0 : 1);
 
-      const deleteCost = previous[j] + 1;
+      const missingCost = previous[j] + 1;
+      const extraCost = current[j - 1] + 1;
 
-      const insertCost = current[j - 1] + 1;
-
-      const minimum = Math.min(substituteCost, deleteCost, insertCost);
+      const minimum = Math.min(substitutionCost, missingCost, extraCost);
 
       current[j] = minimum;
 
-      /*
-       * Deterministic priority:
-       *
-       * MATCH
-       * SUBSTITUTE
-       * DELETE / MISSING
-       * INSERT / EXTRA
-       */
-      if (expectedChar === typedChar && minimum === substituteCost) {
+      // Deterministic tie priority:
+      // MATCH > SUBSTITUTE > MISSING > EXTRA.
+      if (same && minimum === substitutionCost) {
         operations[i][j] = 0;
-      } else if (minimum === substituteCost) {
+      } else if (minimum === substitutionCost) {
         operations[i][j] = 1;
-      } else if (minimum === deleteCost) {
+      } else if (minimum === missingCost) {
         operations[i][j] = 2;
       } else {
         operations[i][j] = 3;
       }
     }
 
-    /*
-     * Swap rows instead of allocating another row.
-     */
     [previous, current] = [current, previous];
   }
 
@@ -306,45 +341,32 @@ function compareCharacters(expected, typed) {
   const missingErrors = [];
   const extraErrors = [];
 
-  /*
-   * Backtrack from the final cell.
-   */
   while (i > 0 || j > 0) {
     const operation = operations[i][j];
 
-    /*
-     * MATCH
-     */
     if (operation === 0) {
       correctCharacters += 1;
-
       i -= 1;
       j -= 1;
-
       continue;
     }
 
-    /*
-     * SUBSTITUTE
-     */
     if (operation === 1) {
       incorrectCharacters += 1;
 
       incorrectErrors.push({
         index: i,
+        typedIndex: j,
+
         expected: expectedCharacters[i - 1],
         typed: typedCharacters[j - 1],
       });
 
       i -= 1;
       j -= 1;
-
       continue;
     }
 
-    /*
-     * DELETE / MISSING
-     */
     if (operation === 2) {
       missingCharacters += 1;
 
@@ -354,13 +376,9 @@ function compareCharacters(expected, typed) {
       });
 
       i -= 1;
-
       continue;
     }
 
-    /*
-     * INSERT / EXTRA
-     */
     if (operation === 3) {
       extraCharacters += 1;
 
@@ -370,49 +388,12 @@ function compareCharacters(expected, typed) {
       });
 
       j -= 1;
-
       continue;
     }
 
-    /*
-     * Defensive fallback.
-     */
-    if (i > 0 && j > 0) {
-      incorrectCharacters += 1;
-
-      incorrectErrors.push({
-        index: i,
-        expected: expectedCharacters[i - 1],
-        typed: typedCharacters[j - 1],
-      });
-
-      i -= 1;
-      j -= 1;
-    } else if (i > 0) {
-      missingCharacters += 1;
-
-      missingErrors.push({
-        index: i,
-        character: expectedCharacters[i - 1],
-      });
-
-      i -= 1;
-    } else {
-      extraCharacters += 1;
-
-      extraErrors.push({
-        index: j,
-        character: typedCharacters[j - 1],
-      });
-
-      j -= 1;
-    }
+    throw new Error("Unable to reconstruct character alignment");
   }
 
-  /*
-   * Backtracking occurs from the end.
-   * Return errors in natural reading order.
-   */
   incorrectErrors.reverse();
   missingErrors.reverse();
   extraErrors.reverse();
@@ -423,7 +404,6 @@ function compareCharacters(expected, typed) {
 
     correctCharacters,
     incorrectCharacters,
-
     missingCharacters,
     extraCharacters,
 
@@ -434,36 +414,23 @@ function compareCharacters(expected, typed) {
     },
   };
 
-  /*
-   * Protect the engine from returning
-   * mathematically inconsistent counts.
-   */
   if (!validateCharacterCounts(result)) {
-    throw new Error(
-      "CHARACTER core engine produced inconsistent character counts",
-    );
+    throw new Error("Character comparison produced inconsistent counts");
   }
 
   return result;
 }
 
-/**
- * Validate character-count invariants.
- *
- * Expected characters:
- *
- *   correct + incorrect + missing
- *
- * Typed characters:
- *
- *   correct + incorrect + extra
- */
+/* -------------------------------------------------------------------------- */
+/* CHARACTER COUNT VALIDATION                                                 */
+/* -------------------------------------------------------------------------- */
+
 function validateCharacterCounts(result) {
   if (!result || typeof result !== "object") {
     return false;
   }
 
-  const integerFields = [
+  const fields = [
     "expectedCharacters",
     "typedCharacters",
     "correctCharacters",
@@ -472,459 +439,802 @@ function validateCharacterCounts(result) {
     "extraCharacters",
   ];
 
-  for (const field of integerFields) {
+  for (const field of fields) {
     if (!Number.isInteger(result[field]) || result[field] < 0) {
       return false;
     }
   }
 
-  const expectedCount =
-    result.correctCharacters +
-    result.incorrectCharacters +
-    result.missingCharacters;
-
-  const typedCount =
-    result.correctCharacters +
-    result.incorrectCharacters +
-    result.extraCharacters;
-
   return (
-    expectedCount === result.expectedCharacters &&
-    typedCount === result.typedCharacters
+    result.correctCharacters +
+      result.incorrectCharacters +
+      result.missingCharacters ===
+      result.expectedCharacters &&
+    result.correctCharacters +
+      result.incorrectCharacters +
+      result.extraCharacters ===
+      result.typedCharacters
   );
 }
 
-/**
- * Safely normalize elapsed time.
- */
-function normalizeElapsedSeconds(elapsedSeconds) {
-  const value = Number(elapsedSeconds);
+/* -------------------------------------------------------------------------- */
+/* ERROR FREQUENCY                                                            */
+/* -------------------------------------------------------------------------- */
 
-  if (!Number.isFinite(value) || value <= 0) {
-    return 0;
+function getFrequency(items, key, limit) {
+  const frequency = new Map();
+
+  for (const item of items) {
+    const value = item[key];
+
+    frequency.set(value, (frequency.get(value) || 0) + 1);
   }
 
-  return value;
+  return Array.from(frequency.entries())
+    .map(([character, count]) => ({
+      character,
+      count,
+      percentage: percentage(count, items.length),
+    }))
+    .sort((a, b) => b.count - a.count || a.character.localeCompare(b.character))
+    .slice(0, limit);
 }
 
-/**
- * Calculate one performance timeline interval.
- *
- * Each snapshot represents cumulative typed text
- * at a specific elapsed time.
- *
- * Example:
- *
- *   60 sec  -> typedText after minute 1
- *   120 sec -> typedText after minute 2
- *
- * The difference between snapshots produces
- * the speed for that interval.
- */
-function calculateTimelinePoint({
-  expectedText,
-  previousSnapshot,
-  currentSnapshot,
-  options,
-  minute,
-}) {
-  const previousElapsed = normalizeElapsedSeconds(
-    previousSnapshot?.elapsedSeconds,
+function calculateErrorAnalytics(counts, options = {}) {
+  const limit = options.frequencyLimit ?? DEFAULT_OPTIONS.frequencyLimit;
+
+  const totalErrors =
+    counts.incorrectCharacters +
+    counts.missingCharacters +
+    counts.extraCharacters;
+
+  const denominator = Math.max(
+    counts.expectedCharacters,
+    counts.typedCharacters,
   );
-
-  const currentElapsed = normalizeElapsedSeconds(
-    currentSnapshot?.elapsedSeconds,
-  );
-
-  const intervalSeconds = currentElapsed - previousElapsed;
-
-  if (intervalSeconds <= 0) {
-    return null;
-  }
-
-  const previousTyped =
-    typeof previousSnapshot?.typedText === "string"
-      ? previousSnapshot.typedText
-      : "";
-
-  const currentTyped =
-    typeof currentSnapshot?.typedText === "string"
-      ? currentSnapshot.typedText
-      : "";
-
-  const previousNormalized = normalize(previousTyped, options);
-
-  const currentNormalized = normalize(currentTyped, options);
-
-  const previousResult = compareCharacters(expectedText, previousNormalized);
-
-  const currentResult = compareCharacters(expectedText, currentNormalized);
-
-  const intervalMinutes = intervalSeconds / 60;
-
-  const typedCharactersDelta = Math.max(
-    0,
-    currentResult.typedCharacters - previousResult.typedCharacters,
-  );
-
-  const correctCharactersDelta = Math.max(
-    0,
-    currentResult.correctCharacters - previousResult.correctCharacters,
-  );
-
-  const incorrectCharactersDelta = Math.max(
-    0,
-    currentResult.incorrectCharacters - previousResult.incorrectCharacters,
-  );
-
-  const grossCpm =
-    intervalMinutes > 0 ? typedCharactersDelta / intervalMinutes : 0;
-
-  const correctCpm =
-    intervalMinutes > 0 ? correctCharactersDelta / intervalMinutes : 0;
-
-  let accuracy = 0;
-
-  if (typedCharactersDelta > 0) {
-    accuracy = (correctCharactersDelta / typedCharactersDelta) * 100;
-  }
 
   return {
-    minute,
+    totalErrors,
 
-    startSeconds: round(previousElapsed, 3),
+    errorRate: percentage(totalErrors, denominator),
 
-    endSeconds: round(currentElapsed, 3),
+    substitutionCount: counts.incorrectCharacters,
+    deletionCount: counts.missingCharacters,
+    insertionCount: counts.extraCharacters,
 
-    intervalSeconds: round(intervalSeconds, 3),
+    errorDistribution: {
+      incorrect: percentage(counts.incorrectCharacters, totalErrors),
 
-    typedCharacters: typedCharactersDelta,
+      missing: percentage(counts.missingCharacters, totalErrors),
 
-    correctCharacters: correctCharactersDelta,
+      extra: percentage(counts.extraCharacters, totalErrors),
+    },
 
-    incorrectCharacters: incorrectCharactersDelta,
+    mostFrequentIncorrectCharacters: getFrequency(
+      counts.errors.incorrect,
+      "typed",
+      limit,
+    ),
 
-    grossCpm: round(Math.max(0, grossCpm)),
+    mostFrequentMissingCharacters: getFrequency(
+      counts.errors.missing,
+      "character",
+      limit,
+    ),
 
-    correctCpm: round(Math.max(0, correctCpm)),
-
-    accuracy: round(clamp(accuracy, 0, 100)),
+    mostFrequentExtraCharacters: getFrequency(
+      counts.errors.extra,
+      "character",
+      limit,
+    ),
   };
 }
 
-function validatePerformanceTimelineInput(performanceTimeline) {
-  if (performanceTimeline === null || performanceTimeline === undefined) {
-    return true;
-  }
-  if (!Array.isArray(performanceTimeline)) return false;
+/* -------------------------------------------------------------------------- */
+/* PASSAGE POSITION ANALYTICS                                                 */
+/* -------------------------------------------------------------------------- */
 
-  let previousElapsedSeconds = 0;
-  for (const snapshot of performanceTimeline) {
+function calculatePositionAnalytics(
+  counts,
+  sectionCount = DEFAULT_OPTIONS.positionSections,
+) {
+  const expectedCount = counts.expectedCharacters;
+
+  if (expectedCount === 0) {
+    return {
+      sectionCount,
+      sections: [],
+    };
+  }
+
+  const sections = [];
+
+  for (let sectionIndex = 0; sectionIndex < sectionCount; sectionIndex += 1) {
+    const startIndex = Math.floor(
+      (sectionIndex * expectedCount) / sectionCount,
+    );
+
+    const endIndex = Math.floor(
+      ((sectionIndex + 1) * expectedCount) / sectionCount,
+    );
+
+    const sectionExpected = endIndex - startIndex;
+
+    const incorrect = counts.errors.incorrect.filter(
+      (error) => error.index > startIndex && error.index <= endIndex,
+    ).length;
+
+    const missing = counts.errors.missing.filter(
+      (error) => error.index > startIndex && error.index <= endIndex,
+    ).length;
+
+    const correct = Math.max(0, sectionExpected - incorrect - missing);
+
+    sections.push({
+      section: sectionIndex + 1,
+
+      startIndex: startIndex + 1,
+      endIndex,
+
+      expectedCharacters: sectionExpected,
+      correctCharacters: correct,
+      incorrectCharacters: incorrect,
+      missingCharacters: missing,
+
+      accuracy: percentage(correct, sectionExpected),
+    });
+  }
+
+  return {
+    sectionCount,
+    sections,
+
+    // Extra characters have typed-text positions, not expected-text
+    // passage positions. They are therefore counted separately.
+    extraCharactersOutsideExpectedPositions: counts.extraCharacters,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* SPEED METRICS                                                              */
+/* -------------------------------------------------------------------------- */
+
+function calculateSpeedMetrics(counts, elapsedSeconds) {
+  const elapsedMinutes = elapsedSeconds / 60;
+
+  return {
+    grossCpm:
+      elapsedMinutes > 0 ? round(counts.typedCharacters / elapsedMinutes) : 0,
+
+    correctCpm:
+      elapsedMinutes > 0 ? round(counts.correctCharacters / elapsedMinutes) : 0,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* PERFORMANCE TIMELINE NORMALIZATION                                         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Supports both:
+ * { elapsedMs: 60000, typedText: "..." }
+ * { elapsedSeconds: 60, typedText: "..." }
+ *
+ * The returned elapsedMs is always in milliseconds.
+ */
+function normalizePerformanceTimeline(timeline, elapsedSeconds, options = {}) {
+  if (timeline === undefined || timeline === null) {
+    return [];
+  }
+
+  if (!Array.isArray(timeline)) {
+    throw new TypeError("performanceTimeline must be an array");
+  }
+
+  if (timeline.length > options.maxTimelineSnapshots) {
+    throw new RangeError("Too many performance timeline snapshots");
+  }
+
+  const normalized = [];
+  let previousElapsedMs = -1;
+
+  for (let index = 0; index < timeline.length; index += 1) {
+    const snapshot = timeline[index];
+
     if (
       !snapshot ||
       typeof snapshot !== "object" ||
-      typeof snapshot.typedText !== "string" ||
-      !Number.isFinite(snapshot.elapsedSeconds) ||
-      snapshot.elapsedSeconds <= previousElapsedSeconds
+      typeof snapshot.typedText !== "string"
     ) {
-      return false;
+      throw new TypeError(
+        `Invalid performance timeline snapshot at index ${index}`,
+      );
     }
-    previousElapsedSeconds = snapshot.elapsedSeconds;
+
+    let elapsedMs;
+
+    if (Number.isFinite(snapshot.elapsedMs)) {
+      elapsedMs = snapshot.elapsedMs;
+    } else if (Number.isFinite(snapshot.elapsedSeconds)) {
+      elapsedMs = snapshot.elapsedSeconds * 1000;
+    } else {
+      throw new TypeError(`Missing snapshot elapsed time at index ${index}`);
+    }
+
+    if (
+      !Number.isFinite(elapsedMs) ||
+      elapsedMs < 0 ||
+      elapsedMs <= previousElapsedMs
+    ) {
+      throw new RangeError(
+        `Timeline elapsed time must increase at index ${index}`,
+      );
+    }
+
+    if (snapshot.typedText.length > options.maxTextLength) {
+      throw new RangeError(
+        `Timeline text exceeds maximum length at index ${index}`,
+      );
+    }
+
+    if (elapsedSeconds > 0 && elapsedMs > elapsedSeconds * 1000) {
+      throw new RangeError(
+        `Timeline snapshot exceeds attempt duration at index ${index}`,
+      );
+    }
+
+    normalized.push({
+      elapsedMs,
+      elapsedSeconds: elapsedMs / 1000,
+      typedText: snapshot.typedText,
+    });
+
+    previousElapsedMs = elapsedMs;
   }
-  return true;
+
+  return normalized;
 }
 
-/**
- * Calculate optional performance timeline.
- *
- * Input:
- *
- * performanceTimeline: [
- *   {
- *     elapsedSeconds: 60,
- *     typedText: "..."
- *   },
- *   {
- *     elapsedSeconds: 120,
- *     typedText: "..."
- *   }
- * ]
- *
- * Output:
- *
- * [
- *   {
- *     minute: 1,
- *     grossCpm: 42,
- *     correctCpm: 40,
- *     accuracy: 95.23
- *   }
- * ]
- */
+/* -------------------------------------------------------------------------- */
+/* PERFORMANCE TIMELINE CALCULATION                                          */
+/* -------------------------------------------------------------------------- */
+
 function calculatePerformanceTimeline({
   expectedText,
   performanceTimeline,
   options = {},
 }) {
-  if (!Array.isArray(performanceTimeline)) {
-    return [];
-  }
-
-  if (performanceTimeline.length === 0) {
+  if (!Array.isArray(performanceTimeline) || performanceTimeline.length === 0) {
     return [];
   }
 
   const result = [];
 
-  let previousSnapshot = {
-    elapsedSeconds: 0,
-    typedText: "",
-  };
+  let previousCounts = compareCharacters(
+    normalize(expectedText, options),
+    "",
+    options,
+  );
 
-  let minute = 1;
+  let previousElapsedMs = 0;
 
-  for (const currentSnapshot of performanceTimeline) {
-    const point = calculateTimelinePoint({
-      expectedText,
-      previousSnapshot,
-      currentSnapshot,
+  for (let index = 0; index < performanceTimeline.length; index += 1) {
+    const snapshot = performanceTimeline[index];
+
+    const normalizedTyped = normalize(snapshot.typedText, options);
+
+    const currentCounts = compareCharacters(
+      normalize(expectedText, options),
+      normalizedTyped,
       options,
-      minute,
-    });
+    );
 
-    if (point) {
-      result.push(point);
-      minute += 1;
-    }
+    const elapsedSeconds = snapshot.elapsedSeconds;
+    const elapsedMinutes = elapsedSeconds / 60;
 
-    previousSnapshot = currentSnapshot;
+    const speedMetrics = calculateSpeedMetrics(currentCounts, elapsedSeconds);
+
+    const point = {
+      snapshot: index + 1,
+
+      elapsedMs: snapshot.elapsedMs,
+      elapsedSeconds: round(elapsedSeconds, 3),
+
+      intervalStartMs: previousElapsedMs,
+      intervalEndMs: snapshot.elapsedMs,
+
+      intervalSeconds: round(
+        (snapshot.elapsedMs - previousElapsedMs) / 1000,
+        3,
+      ),
+
+      // Cumulative result at this snapshot.
+      expectedCharacters: currentCounts.expectedCharacters,
+      typedCharacters: currentCounts.typedCharacters,
+
+      correctCharacters: currentCounts.correctCharacters,
+      incorrectCharacters: currentCounts.incorrectCharacters,
+      missingCharacters: currentCounts.missingCharacters,
+      extraCharacters: currentCounts.extraCharacters,
+
+      grossCpm: speedMetrics.grossCpm,
+      correctCpm: speedMetrics.correctCpm,
+
+      expectedCharacterAccuracy: percentage(
+        currentCounts.correctCharacters,
+        currentCounts.expectedCharacters,
+      ),
+
+      typedCharacterAccuracy: percentage(
+        currentCounts.correctCharacters,
+        currentCounts.typedCharacters,
+      ),
+
+      // Signed differences between cumulative snapshots.
+      // These are not physical keystroke counts.
+      netTypedCharactersChange:
+        currentCounts.typedCharacters - previousCounts.typedCharacters,
+
+      netCorrectCharactersChange:
+        currentCounts.correctCharacters - previousCounts.correctCharacters,
+
+      netIncorrectCharactersChange:
+        currentCounts.incorrectCharacters - previousCounts.incorrectCharacters,
+
+      netMissingCharactersChange:
+        currentCounts.missingCharacters - previousCounts.missingCharacters,
+
+      netExtraCharactersChange:
+        currentCounts.extraCharacters - previousCounts.extraCharacters,
+    };
+
+    result.push(point);
+
+    previousCounts = currentCounts;
+    previousElapsedMs = snapshot.elapsedMs;
   }
 
   return result;
 }
 
-function summarizePerformanceTimeline(timeline) {
-  const duration = timeline.reduce(
-    (sum, point) => sum + point.intervalSeconds,
-    0,
-  );
-  const typedCharacters = timeline.reduce(
-    (sum, point) => sum + point.typedCharacters,
-    0,
-  );
-  const correctCharacters = timeline.reduce(
-    (sum, point) => sum + point.correctCharacters,
-    0,
-  );
+/* -------------------------------------------------------------------------- */
+/* PERFORMANCE SUMMARY                                                       */
+/* -------------------------------------------------------------------------- */
+
+function calculateVariation(values) {
+  if (values.length < 2) {
+    return {
+      standardDeviation: 0,
+      coefficientOfVariation: 0,
+    };
+  }
+
+  const average = values.reduce((sum, value) => sum + value, 0) / values.length;
+
+  const variance =
+    values.reduce((sum, value) => sum + (value - average) ** 2, 0) /
+    values.length;
+
+  const standardDeviation = Math.sqrt(variance);
 
   return {
-    highestCpm: timeline.length
-      ? Math.max(...timeline.map((point) => point.grossCpm))
-      : null,
-    averageCpm: duration
-      ? round(
-          timeline.reduce(
-            (sum, point) => sum + point.grossCpm * point.intervalSeconds,
-            0,
-          ) / duration,
-        )
-      : null,
-    averageAccuracy: typedCharacters
-      ? round((correctCharacters / typedCharacters) * 100)
-      : 0,
+    standardDeviation: round(standardDeviation),
+
+    coefficientOfVariation:
+      average > 0 ? round((standardDeviation / average) * 100) : 0,
   };
 }
 
-/**
- * Calculate generic CHARACTER result.
- *
- * CPM = characters per minute.
- *
- * This function is completely
- * exam-agnostic.
- */
-function calculateCharacterResult({
-  expectedText,
-  typedText,
-  elapsedSeconds,
-  options = {},
-  performanceTimeline = null,
-}) {
-  if (typeof expectedText !== "string") {
-    throw new TypeError("expectedText must be a string");
+function calculatePerformanceSummary(timeline) {
+  if (!Array.isArray(timeline) || timeline.length === 0) {
+    return {
+      available: false,
+      sampleCount: 0,
+
+      highestGrossCpm: null,
+      highestCorrectCpm: null,
+
+      averageGrossCpm: null,
+      averageCorrectCpm: null,
+      averageAccuracy: null,
+
+      speedVariation: null,
+      accuracyVariation: null,
+
+      performanceTrend: "INSUFFICIENT_DATA",
+    };
   }
 
-  if (typeof typedText !== "string") {
-    throw new TypeError("typedText must be a string");
+  const grossValues = timeline.map((point) => point.grossCpm);
+
+  const correctValues = timeline.map((point) => point.correctCpm);
+
+  const accuracyValues = timeline.map(
+    (point) => point.expectedCharacterAccuracy,
+  );
+
+  const speedVariation = calculateVariation(correctValues);
+  const accuracyVariation = calculateVariation(accuracyValues);
+
+  let performanceTrend = "STABLE";
+
+  if (timeline.length >= 2) {
+    const first = timeline[0];
+    const last = timeline[timeline.length - 1];
+
+    if (last.correctCpm > first.correctCpm * 1.05) {
+      performanceTrend = "IMPROVING";
+    } else if (last.correctCpm < first.correctCpm * 0.95) {
+      performanceTrend = "DECLINING";
+    }
   }
 
-  if (
-    options === null ||
-    typeof options !== "object" ||
-    Array.isArray(options)
-  ) {
-    throw new TypeError("options must be an object");
-  }
+  return {
+    available: true,
+    sampleCount: timeline.length,
 
-  if (!validatePerformanceTimelineInput(performanceTimeline)) {
-    throw new TypeError(
-      "performanceTimeline must contain valid, increasing snapshots",
-    );
-  }
+    highestGrossCpm: round(Math.max(...grossValues)),
+    highestCorrectCpm: round(Math.max(...correctValues)),
 
-  const config = {
-    ...DEFAULT_OPTIONS,
-    ...options,
+    averageGrossCpm: round(
+      grossValues.reduce((sum, value) => sum + value, 0) / grossValues.length,
+    ),
+
+    averageCorrectCpm: round(
+      correctValues.reduce((sum, value) => sum + value, 0) /
+        correctValues.length,
+    ),
+
+    averageAccuracy: round(
+      accuracyValues.reduce((sum, value) => sum + value, 0) /
+        accuracyValues.length,
+    ),
+
+    speedVariation: speedVariation.standardDeviation,
+
+    speedCoefficientOfVariation: speedVariation.coefficientOfVariation,
+
+    accuracyVariation: accuracyVariation.standardDeviation,
+
+    performanceTrend,
   };
-
-  const normalizedExpected = normalize(expectedText, config);
-
-  const normalizedTyped = normalize(typedText, config);
-
-  const counts = compareCharacters(normalizedExpected, normalizedTyped);
-
-  const validElapsedSeconds = normalizeElapsedSeconds(elapsedSeconds);
-
-  const elapsedMinutes = validElapsedSeconds / 60;
-
-  let accuracy = 0;
-
-  if (counts.expectedCharacters > 0) {
-    accuracy = (counts.correctCharacters / counts.expectedCharacters) * 100;
-
-    accuracy = clamp(accuracy, 0, 100);
-  }
-
-  const grossCpm =
-    elapsedMinutes > 0 ? counts.typedCharacters / elapsedMinutes : 0;
-
-  const correctCpm =
-    elapsedMinutes > 0 ? counts.correctCharacters / elapsedMinutes : 0;
-
-  const result = {
-    expectedCharacters: counts.expectedCharacters,
-
-    typedCharacters: counts.typedCharacters,
-
-    correctCharacters: counts.correctCharacters,
-
-    incorrectCharacters: counts.incorrectCharacters,
-
-    missingCharacters: counts.missingCharacters,
-
-    extraCharacters: counts.extraCharacters,
-
-    /*
-     * Only error details are returned.
-     *
-     * Correct characters are NOT returned
-     * individually.
-     */
-    errors: counts.errors,
-
-    accuracy: round(clamp(accuracy, 0, 100)),
-
-    grossCpm: round(Math.max(0, grossCpm)),
-
-    correctCpm: round(Math.max(0, correctCpm)),
-
-    elapsedSeconds: validElapsedSeconds,
-  };
-
-  /*
-   * Optional minute-by-minute
-   * performance data.
-   */
-  if (Array.isArray(performanceTimeline)) {
-    result.performanceTimeline = calculatePerformanceTimeline({
-      expectedText: normalizedExpected,
-
-      performanceTimeline,
-
-      options: config,
-    });
-    result.performanceSummary = summarizePerformanceTimeline(
-      result.performanceTimeline,
-    );
-  }
-
-  /*
-   * Final validation.
-   */
-  if (!validateCharacterResult(result)) {
-    throw new Error("CHARACTER core engine produced an invalid result");
-  }
-
-  return result;
 }
 
+/* -------------------------------------------------------------------------- */
+/* INPUT EVENT REPLAY AND ANALYTICS                                           */
+/* -------------------------------------------------------------------------- */
+
 /**
- * Validate complete CHARACTER result integrity.
+ * Replays input events using browser UTF-16 offsets.
+ *
+ * Event offsets are applied to the current reconstructed string.
+ * They must not be interpreted as grapheme indexes.
+ *
+ * Successful replay means the event sequence is internally consistent
+ * with the submitted typedText. It does not prove physical keystrokes.
  */
+function calculateInputAnalytics(inputEvents, finalTypedText, options = {}) {
+  if (inputEvents === undefined || inputEvents === null) {
+    return {
+      available: false,
+      verified: false,
+      reason: "INPUT_EVENTS_NOT_PROVIDED",
+    };
+  }
+
+  if (!Array.isArray(inputEvents)) {
+    throw new TypeError("inputEvents must be an array");
+  }
+
+  if (inputEvents.length > options.maxInputEvents) {
+    throw new RangeError("Too many input events");
+  }
+
+  if (inputEvents.length === 0) {
+    return {
+      available: false,
+      verified: false,
+      reason: "NO_INPUT_EVENTS",
+    };
+  }
+
+  let reconstructedText = "";
+
+  let previousSequence = 0;
+  let previousElapsedMs = -1;
+
+  let insertionCount = 0;
+  let deletionCount = 0;
+  let replacementCount = 0;
+
+  let backspaceCount = 0;
+  let forwardDeleteCount = 0;
+
+  let insertedCharacters = 0;
+  let deletedCharacters = 0;
+
+  let correctionEvents = 0;
+
+  let pauseCount = 0;
+  let longestPauseMs = 0;
+  let shortEventGapMs = 0;
+  let longEventGapMs = 0;
+
+  let firstElapsedMs = null;
+  let lastElapsedMs = null;
+
+  const countsByInputType = {};
+  const countsByInputSource = {};
+
+  const pauseThresholdMs =
+    options.pauseThresholdMs ?? DEFAULT_OPTIONS.pauseThresholdMs;
+
+  for (let index = 0; index < inputEvents.length; index += 1) {
+    const event = inputEvents[index];
+
+    if (!event || typeof event !== "object" || Array.isArray(event)) {
+      throw new TypeError(`Invalid input event at index ${index}`);
+    }
+
+    const {
+      sequence,
+      elapsedMs,
+      inputType,
+      start,
+      end,
+      insertedText = "",
+      deletedText = "",
+      selectionStartAfter,
+      selectionEndAfter,
+      inputSource = "unknown",
+    } = event;
+
+    if (
+      !Number.isInteger(sequence) ||
+      sequence <= previousSequence ||
+      !Number.isFinite(elapsedMs) ||
+      elapsedMs < 0 ||
+      elapsedMs < previousElapsedMs ||
+      typeof inputType !== "string" ||
+      inputType.length === 0 ||
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      end < start ||
+      typeof insertedText !== "string" ||
+      typeof deletedText !== "string" ||
+      typeof inputSource !== "string"
+    ) {
+      throw new TypeError(`Invalid input event fields at index ${index}`);
+    }
+
+    if (start > reconstructedText.length || end > reconstructedText.length) {
+      throw new RangeError(
+        `Input event offset is outside current text at index ${index}`,
+      );
+    }
+
+    const actualDeletedText = reconstructedText.slice(start, end);
+
+    if (actualDeletedText !== deletedText) {
+      throw new Error(`Input event deletedText mismatch at index ${index}`);
+    }
+
+    const isInsertion =
+      inputType.startsWith("insert") || insertedText.length > 0;
+
+    const isDeletion = inputType.startsWith("delete") || deletedText.length > 0;
+
+    if (!isInsertion && !isDeletion) {
+      throw new TypeError(`Unsupported input operation at index ${index}`);
+    }
+
+    reconstructedText =
+      reconstructedText.slice(0, start) +
+      insertedText +
+      reconstructedText.slice(end);
+
+    if (reconstructedText.length > options.maxTextLength) {
+      throw new RangeError("Reconstructed text exceeds maximum length");
+    }
+
+    if (
+      selectionStartAfter !== undefined &&
+      (!Number.isInteger(selectionStartAfter) ||
+        selectionStartAfter < 0 ||
+        selectionStartAfter > reconstructedText.length)
+    ) {
+      throw new RangeError(`Invalid selectionStartAfter at index ${index}`);
+    }
+
+    if (
+      selectionEndAfter !== undefined &&
+      (!Number.isInteger(selectionEndAfter) ||
+        selectionEndAfter < 0 ||
+        selectionEndAfter > reconstructedText.length)
+    ) {
+      throw new RangeError(`Invalid selectionEndAfter at index ${index}`);
+    }
+
+    countsByInputType[inputType] = (countsByInputType[inputType] || 0) + 1;
+
+    countsByInputSource[inputSource] =
+      (countsByInputSource[inputSource] || 0) + 1;
+
+    if (isInsertion) {
+      insertionCount += 1;
+
+      insertedCharacters += countCharacters(insertedText, options.locale);
+    }
+
+    if (isDeletion) {
+      deletionCount += 1;
+
+      deletedCharacters += countCharacters(deletedText, options.locale);
+    }
+
+    if (inputType === "insertReplacementText") {
+      replacementCount += 1;
+      correctionEvents += 1;
+    } else if (isDeletion) {
+      correctionEvents += 1;
+    }
+
+    if (inputType === "deleteContentBackward") {
+      backspaceCount += 1;
+    }
+
+    if (inputType === "deleteContentForward") {
+      forwardDeleteCount += 1;
+    }
+
+    if (firstElapsedMs === null) {
+      firstElapsedMs = elapsedMs;
+    }
+
+    if (previousElapsedMs >= 0) {
+      const gap = elapsedMs - previousElapsedMs;
+
+      if (gap > pauseThresholdMs) {
+        pauseCount += 1;
+        longEventGapMs += gap;
+        longestPauseMs = Math.max(longestPauseMs, gap);
+      } else {
+        shortEventGapMs += gap;
+      }
+    }
+
+    previousSequence = sequence;
+    previousElapsedMs = elapsedMs;
+    lastElapsedMs = elapsedMs;
+  }
+
+  const textMatchesFinal = reconstructedText === finalTypedText;
+
+  if (!textMatchesFinal) {
+    throw new Error(
+      "Replayed input events do not reconstruct submitted typedText",
+    );
+  }
+
+  const totalEvents = inputEvents.length;
+
+  return {
+    available: true,
+    verified: true,
+
+    totalEvents,
+
+    insertionCount,
+    deletionCount,
+    replacementCount,
+
+    backspaceCount,
+    forwardDeleteCount,
+
+    insertedCharacters,
+    deletedCharacters,
+
+    correctionEvents,
+
+    correctionRate: percentage(correctionEvents, totalEvents),
+
+    countsByInputType,
+    countsByInputSource,
+
+    replay: {
+      reconstructedTextLength: reconstructedText.length,
+      finalTextLength: finalTypedText.length,
+      matchesFinalTypedText: textMatchesFinal,
+    },
+
+    timing: {
+      firstEventElapsedMs: firstElapsedMs,
+      lastEventElapsedMs: lastElapsedMs,
+
+      observedEventSpanSeconds:
+        firstElapsedMs !== null && lastElapsedMs !== null
+          ? round((lastElapsedMs - firstElapsedMs) / 1000, 3)
+          : 0,
+
+      shortEventGapSeconds: round(shortEventGapMs / 1000, 3),
+
+      longEventGapSeconds: round(longEventGapMs / 1000, 3),
+
+      pauseCount,
+
+      longestPauseSeconds: round(longestPauseMs / 1000, 3),
+
+      pauseThresholdMs,
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* RESULT VALIDATION                                                          */
+/* -------------------------------------------------------------------------- */
+
 function validateCharacterResult(result) {
   if (!result || typeof result !== "object") {
     return false;
   }
 
-  const integerFields = [
-    "expectedCharacters",
-    "typedCharacters",
-    "correctCharacters",
-    "incorrectCharacters",
-    "missingCharacters",
-    "extraCharacters",
+  const text = result.textMetrics;
+  const accuracy = result.accuracyMetrics;
+  const speed = result.speedMetrics;
+  const time = result.timeMetrics;
+
+  if (!text || !accuracy || !speed || !time) {
+    return false;
+  }
+
+  if (
+    !validateCharacterCounts({
+      expectedCharacters: text.expectedCharacters,
+      typedCharacters: text.typedCharacters,
+      correctCharacters: text.correctCharacters,
+      incorrectCharacters: text.incorrectCharacters,
+      missingCharacters: text.missingCharacters,
+      extraCharacters: text.extraCharacters,
+    })
+  ) {
+    return false;
+  }
+
+  const percentageFields = [
+    text.completionPercentage,
+    text.remainingPercentage,
+    accuracy.expectedCharacterAccuracy,
+    accuracy.typedCharacterAccuracy,
+    accuracy.errorRate,
   ];
 
-  for (const field of integerFields) {
-    if (!Number.isInteger(result[field]) || result[field] < 0) {
-      return false;
-    }
+  if (
+    percentageFields.some(
+      (value) => !Number.isFinite(value) || value < 0 || value > 100,
+    )
+  ) {
+    return false;
   }
 
   const numericFields = [
-    "accuracy",
-    "grossCpm",
-    "correctCpm",
-    "elapsedSeconds",
+    speed.grossCpm,
+    speed.correctCpm,
+    accuracy.totalErrorCharacters,
+    time.elapsedSeconds,
   ];
 
-  for (const field of numericFields) {
-    if (!Number.isFinite(result[field]) || result[field] < 0) {
-      return false;
-    }
-  }
-
-  /*
-   * Accuracy is always a percentage.
-   */
-  if (result.accuracy > 100) {
+  if (numericFields.some((value) => !Number.isFinite(value) || value < 0)) {
     return false;
   }
 
-  /*
-   * Character-count invariants.
-   */
-  const expectedCount =
-    result.correctCharacters +
-    result.incorrectCharacters +
-    result.missingCharacters;
-
-  const typedCount =
-    result.correctCharacters +
-    result.incorrectCharacters +
-    result.extraCharacters;
-
-  if (expectedCount !== result.expectedCharacters) {
+  if (
+    time.elapsedSeconds === 0 &&
+    (speed.grossCpm !== 0 || speed.correctCpm !== 0)
+  ) {
     return false;
   }
 
-  if (typedCount !== result.typedCharacters) {
-    return false;
-  }
-
-  /*
-   * Error arrays must exist.
-   */
   if (
     !result.errors ||
     !Array.isArray(result.errors.incorrect) ||
@@ -934,29 +1244,20 @@ function validateCharacterResult(result) {
     return false;
   }
 
-  /*
-   * Error counts must match
-   * error-array lengths.
-   */
-  if (result.errors.incorrect.length !== result.incorrectCharacters) {
+  if (
+    result.errors.incorrect.length !== text.incorrectCharacters ||
+    result.errors.missing.length !== text.missingCharacters ||
+    result.errors.extra.length !== text.extraCharacters
+  ) {
     return false;
   }
 
-  if (result.errors.missing.length !== result.missingCharacters) {
-    return false;
-  }
-
-  if (result.errors.extra.length !== result.extraCharacters) {
-    return false;
-  }
-
-  /*
-   * Validate incorrect character errors.
-   */
   for (const error of result.errors.incorrect) {
     if (
       !Number.isInteger(error.index) ||
       error.index < 1 ||
+      !Number.isInteger(error.typedIndex) ||
+      error.typedIndex < 1 ||
       typeof error.expected !== "string" ||
       typeof error.typed !== "string"
     ) {
@@ -964,9 +1265,6 @@ function validateCharacterResult(result) {
     }
   }
 
-  /*
-   * Validate missing character errors.
-   */
   for (const error of result.errors.missing) {
     if (
       !Number.isInteger(error.index) ||
@@ -977,9 +1275,6 @@ function validateCharacterResult(result) {
     }
   }
 
-  /*
-   * Validate extra character errors.
-   */
   for (const error of result.errors.extra) {
     if (
       !Number.isInteger(error.index) ||
@@ -990,71 +1285,195 @@ function validateCharacterResult(result) {
     }
   }
 
-  /*
-   * If elapsed time is zero,
-   * CPM must also be zero.
-   */
   if (
-    result.elapsedSeconds === 0 &&
-    (result.grossCpm !== 0 || result.correctCpm !== 0)
+    !result.errorMetrics ||
+    !result.positionAnalytics ||
+    !Array.isArray(result.positionAnalytics.sections)
   ) {
     return false;
   }
 
-  /*
-   * Optional performance timeline.
-   */
-  if (result.performanceTimeline !== undefined) {
-    if (!Array.isArray(result.performanceTimeline)) {
-      return false;
-    }
+  if (
+    result.performanceTimeline !== undefined &&
+    !Array.isArray(result.performanceTimeline)
+  ) {
+    return false;
+  }
 
-    for (let i = 0; i < result.performanceTimeline.length; i += 1) {
-      const point = result.performanceTimeline[i];
-
-      if (!Number.isInteger(point.minute) || point.minute < 1) {
-        return false;
-      }
-
-      const timelineNumericFields = [
-        "startSeconds",
-        "endSeconds",
-        "intervalSeconds",
-        "typedCharacters",
-        "correctCharacters",
-        "incorrectCharacters",
-        "grossCpm",
-        "correctCpm",
-        "accuracy",
-      ];
-
-      for (const field of timelineNumericFields) {
-        if (!Number.isFinite(point[field]) || point[field] < 0) {
-          return false;
-        }
-      }
-
-      if (point.accuracy > 100) {
-        return false;
-      }
-
-      if (point.endSeconds < point.startSeconds) {
-        return false;
-      }
-    }
+  if (
+    result.inputAnalytics &&
+    typeof result.inputAnalytics.available !== "boolean"
+  ) {
+    return false;
   }
 
   return true;
 }
 
+/* -------------------------------------------------------------------------- */
+/* MAIN CHARACTER RESULT                                                      */
+/* -------------------------------------------------------------------------- */
+
+function calculateCharacterResult({
+  expectedText,
+  typedText,
+  elapsedSeconds,
+  options = {},
+  performanceTimeline = null,
+  inputEvents = [],
+}) {
+  if (typeof expectedText !== "string") {
+    throw new TypeError("expectedText must be a string");
+  }
+
+  if (typeof typedText !== "string") {
+    throw new TypeError("typedText must be a string");
+  }
+
+  if (!validateOptions(options)) {
+    throw new TypeError("Invalid CHARACTER engine options");
+  }
+
+  const config = {
+    ...DEFAULT_OPTIONS,
+    ...options,
+  };
+
+  assertText(expectedText, "expectedText", config.maxTextLength);
+
+  assertText(typedText, "typedText", config.maxTextLength);
+
+  const validElapsedSeconds = normalizeElapsedSeconds(elapsedSeconds);
+
+  const normalizedExpected = normalize(expectedText, config);
+
+  const normalizedTyped = normalize(typedText, config);
+
+  const counts = compareCharacters(normalizedExpected, normalizedTyped, config);
+
+  const speedMetrics = calculateSpeedMetrics(counts, validElapsedSeconds);
+
+  const expectedCharacterAccuracy = percentage(
+    counts.correctCharacters,
+    counts.expectedCharacters,
+  );
+
+  const typedCharacterAccuracy = percentage(
+    counts.correctCharacters,
+    counts.typedCharacters,
+  );
+
+  const completionPercentage = percentage(
+    counts.correctCharacters + counts.incorrectCharacters,
+    counts.expectedCharacters,
+  );
+
+  const totalErrorCharacters =
+    counts.incorrectCharacters +
+    counts.missingCharacters +
+    counts.extraCharacters;
+
+  const normalizedTimeline = normalizePerformanceTimeline(
+    performanceTimeline,
+    validElapsedSeconds,
+    config,
+  );
+
+  const timeline = calculatePerformanceTimeline({
+    expectedText: normalizedExpected,
+    performanceTimeline: normalizedTimeline,
+    options: config,
+  });
+
+  const inputAnalytics = calculateInputAnalytics(
+    inputEvents,
+    typedText,
+    config,
+  );
+
+  const result = {
+    textMetrics: {
+      expectedCharacters: counts.expectedCharacters,
+      typedCharacters: counts.typedCharacters,
+
+      correctCharacters: counts.correctCharacters,
+      incorrectCharacters: counts.incorrectCharacters,
+
+      missingCharacters: counts.missingCharacters,
+      extraCharacters: counts.extraCharacters,
+
+      completionPercentage,
+
+      remainingPercentage: round(100 - completionPercentage),
+    },
+
+    accuracyMetrics: {
+      // Correct graphemes divided by expected graphemes.
+      expectedCharacterAccuracy,
+
+      // Correct graphemes divided by typed graphemes.
+      typedCharacterAccuracy,
+
+      totalErrorCharacters,
+
+      errorRate: percentage(
+        totalErrorCharacters,
+        Math.max(counts.expectedCharacters, counts.typedCharacters),
+      ),
+    },
+
+    speedMetrics: {
+      grossCpm: speedMetrics.grossCpm,
+      correctCpm: speedMetrics.correctCpm,
+    },
+
+    errorMetrics: calculateErrorAnalytics(counts, config),
+
+    positionAnalytics: calculatePositionAnalytics(
+      counts,
+      config.positionSections,
+    ),
+
+    errors: counts.errors,
+
+    timeMetrics: {
+      elapsedSeconds: validElapsedSeconds,
+    },
+
+    performanceTimeline: timeline,
+
+    performanceSummary: calculatePerformanceSummary(timeline),
+
+    inputAnalytics,
+  };
+
+  if (!validateCharacterResult(result)) {
+    throw new Error("CHARACTER result validation failed");
+  }
+
+  return result;
+}
+
+/* -------------------------------------------------------------------------- */
+/* EXPORTS                                                                    */
+/* -------------------------------------------------------------------------- */
+
 export {
-  CORE_CHARACTER_ENGINE_VERSION,
   DEFAULT_OPTIONS,
+  CHARACTER_ERROR_TYPES,
   calculateCharacterResult,
   calculatePerformanceTimeline,
+  calculatePerformanceSummary,
+  calculateErrorAnalytics,
+  calculatePositionAnalytics,
+  calculateSpeedMetrics,
+  calculateInputAnalytics,
+  normalizePerformanceTimeline,
   validateCharacterResult,
   validateCharacterCounts,
+  validateOptions,
   normalize,
   characters,
+  countCharacters,
   compareCharacters,
 };

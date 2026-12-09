@@ -1,17 +1,18 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { LockKeyhole } from "lucide-react";
 import { ROUTES } from "../../../app/config/routes";
-import { AuthLayout } from "../../../components/layout/AuthLayout";
+import {
+  AuthFooter,
+  AuthHeader,
+  AuthLayout,
+} from "../../../components/layout/AuthLayout";
 import { Alert } from "../../../components/ui/Alert";
 import { Button } from "../../../components/ui/Button";
 import { Input } from "../../../components/ui/Input";
-import { getApiErrorMessage } from "../../../shared/api/axios";
 import { useAuth } from "../context/useAuth";
-import {
-  getApiFieldErrors,
-  getZodFieldErrors,
-  loginSchema,
-} from "../validation/auth.validation";
+import { getZodFieldErrors, loginSchema } from "../validation/auth.validation";
+import { getApiSuccessMessage, parseApiError } from "../../../utils/apiError";
 import { toast } from "sonner";
 
 export function LoginPage() {
@@ -41,17 +42,18 @@ export function LoginPage() {
     setLoading(true);
 
     try {
-      await login(validation.data);
+      const response: unknown = await login(validation.data);
+      toast.success(getApiSuccessMessage(response, "Signed in successfully."));
       navigate(from, { replace: true });
     } catch (requestError) {
-      const apiFieldErrors = getApiFieldErrors(requestError);
+      const parsed = parseApiError(requestError);
 
-      if (Object.keys(apiFieldErrors).length > 0) {
-        // Backend field validation → inline only
-        setFieldErrors(apiFieldErrors);
+      if (Object.keys(parsed.fieldErrors).length > 0) {
+        // Backend field validation → inline under the field
+        setFieldErrors(parsed.fieldErrors);
       } else {
-        // Backend/general/server/network error → Sonner only
-        toast.error(getApiErrorMessage(requestError));
+        // General API message → red toast (top-right)
+        toast.error(parsed.message);
       }
     } finally {
       setLoading(false);
@@ -60,17 +62,14 @@ export function LoginPage() {
 
   return (
     <AuthLayout>
-      <div>
-        <p className="text-sm font-semibold text-blue-600">Welcome back</p>
-        <h2 className="mt-2 text-3xl font-black tracking-tight text-slate-950">
-          Sign in to your account
-        </h2>
-        <p className="mt-2 text-sm leading-6 text-slate-500">
-          Continue your government exam typing preparation.
-        </p>
-      </div>
+      <AuthHeader
+        icon={LockKeyhole}
+        eyebrow="Welcome back"
+        title="Sign in to your account"
+        subtitle="Continue your government exam typing preparation."
+      />
 
-      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         {state?.message && <Alert message={state.message} variant="success" />}
 
         <Input
@@ -110,26 +109,30 @@ export function LoginPage() {
         <div className="flex justify-end">
           <Link
             to={ROUTES.forgotPassword}
-            className="text-sm font-semibold text-blue-600 hover:text-blue-700"
+            className="text-sm font-semibold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
           >
             Forgot password?
           </Link>
         </div>
 
-        <Button type="submit" loading={loading} className="w-full">
+        <Button
+          type="submit"
+          loading={loading}
+          className="w-full shadow-lg shadow-blue-600/25"
+        >
           Sign in
         </Button>
       </form>
 
-      <p className="mt-6 text-center text-sm text-slate-500">
+      <AuthFooter>
         Don't have an account?{" "}
         <Link
           to={ROUTES.register}
-          className="font-bold text-blue-600 hover:text-blue-700"
+          className="font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
         >
           Create account
         </Link>
-      </p>
+      </AuthFooter>
     </AuthLayout>
   );
 }

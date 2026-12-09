@@ -13,8 +13,29 @@ const startAttemptBody = z
 
 const performanceSnapshot = z
   .object({
-    elapsedSeconds: z.number().finite().positive(),
+    elapsedSeconds: z.number().finite().positive().optional(),
+    elapsedMs: z.number().finite().positive().optional(),
     typedText: z.string().max(30000),
+  })
+  .strict()
+  .refine(
+    (snapshot) =>
+      snapshot.elapsedSeconds !== undefined || snapshot.elapsedMs !== undefined,
+    "A performance snapshot must include elapsedSeconds or elapsedMs.",
+  );
+
+const inputEvent = z
+  .object({
+    sequence: z.number().int().positive(),
+    elapsedMs: z.number().finite().nonnegative(),
+    inputType: z.string().min(1).max(100),
+    start: z.number().int().nonnegative(),
+    end: z.number().int().nonnegative(),
+    insertedText: z.string().max(30000),
+    deletedText: z.string().max(30000),
+    selectionStartAfter: z.number().int().nonnegative(),
+    selectionEndAfter: z.number().int().nonnegative(),
+    inputSource: z.string().max(100).optional(),
   })
   .strict();
 
@@ -23,21 +44,25 @@ const submitAttemptBody = z
     typedText: z.string().min(1).max(30000),
     submissionId: z.string().trim().min(1).max(200),
     performanceTimeline: z.array(performanceSnapshot).max(1000).optional(),
+    inputEvents: z.array(inputEvent).max(50000).optional(),
   })
   .strict()
   .superRefine(({ performanceTimeline = [] }, ctx) => {
     let previousElapsedSeconds = 0;
 
     performanceTimeline.forEach((snapshot, index) => {
-      if (snapshot.elapsedSeconds <= previousElapsedSeconds) {
+      const elapsedSeconds =
+        snapshot.elapsedSeconds ?? snapshot.elapsedMs / 1000;
+
+      if (elapsedSeconds <= previousElapsedSeconds) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ["performanceTimeline", index, "elapsedSeconds"],
+          path: ["performanceTimeline", index],
           message: "Snapshot times must be positive and strictly increasing.",
         });
       }
 
-      previousElapsedSeconds = snapshot.elapsedSeconds;
+      previousElapsedSeconds = elapsedSeconds;
     });
   });
 

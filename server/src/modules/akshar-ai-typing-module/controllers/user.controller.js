@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import mongoose from "mongoose";
 
 import TypingExam from "../models/TypingExam.js";
 import TypingPassage from "../models/TypingPassage.js";
@@ -6,7 +7,6 @@ import TypingAttempt from "../models/TypingAttempt.js";
 import TypingResult from "../models/TypingResult.js";
 import ExamSpecification from "../models/ExamSpecification.js";
 import User from "../../../models/User.js";
-import mongoose from "mongoose";
 import { hashGuestAccessToken } from "../../../middleware/attemptAccess.js";
 
 import {
@@ -60,26 +60,11 @@ export function buildCalculationUser({
 }
 
 /**
- * Keep the stored result structure intact.
- *
- * Do NOT flatten coreResult + officialResult because:
- *
- * WORD:
- *   accuracy
- *
- * CHARACTER:
- *   accuracy
- *
- * HYBRID:
- *   word.accuracy
- *   character.accuracy
- */
-
-/**
  * =========================================================
  * ACTIVE EXAMS
  * =========================================================
  */
+
 export async function listActiveExams(_req, res) {
   const exams = await TypingExam.find({
     status: "ACTIVE",
@@ -90,134 +75,104 @@ export async function listActiveExams(_req, res) {
   return ok(res, exams);
 }
 
-/**
- * Get all specifications
- *
- * GET /api/v1/admin/exam-specifications
- */
+const OBJECT_ID_RE = /^[0-9a-fA-F]{24}$/;
+const MAX_LIST_SIZE = 100;
+
+// Exam fields the UI needs (the _id is included by default).
+const EXAM_FIELDS =
+  "name code authority post language examType durationSeconds state scope textMetadata";
+
+// List cards: summary only.
+const LIST_FIELDS = [
+  "-_id",
+  "examId",
+  "quickFacts",
+  "typingRules.passageWordCount",
+  "speedRequirements",
+  "qualification.mode",
+  "qualification.minimumMarks",
+  "scoring.enabled",
+  "scoring.maximumMarks",
+  "scoring.minimumPassingMarks",
+  "specVersion",
+].join(" ");
+
+// Detail page: everything for display, minus internal fields.
+const DETAIL_HIDDEN_FIELDS =
+  "-_id -__v -status -createdBy -updatedBy -createdAt -updatedAt";
+
+const populateExam = {
+  path: "examId",
+  select: EXAM_FIELDS,
+  match: { status: "ACTIVE" },
+};
+
+const setCacheHeaders = (res) =>
+  res.set("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
+
+// Split the populated exam from the specification: { exam, specification }.
+const shapeResponse = ({ examId: exam, ...specification }) => ({
+  exam,
+  specification: { ...specification, examId: exam._id },
+});
+
+// GET /exam-specifications
 export async function getExamSpecifications(req, res, next) {
   try {
-    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+    const specs = await ExamSpecification.find({ status: "PUBLISHED" })
+      .select(LIST_FIELDS)
+      .populate(populateExam)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(MAX_LIST_SIZE)
+      .lean();
 
-    const limit = Math.min(
-      Math.max(Number.parseInt(req.query.limit, 10) || 10, 1),
-      100,
-    );
+    // Drop specs whose exam is inactive or missing.
+    const data = specs.filter((spec) => spec.examId).map(shapeResponse);
 
-    const skip = (page - 1) * limit;
+    setCacheHeaders(res);
 
-    const [result] = await ExamSpecification.aggregate([
-      {
-        $lookup: {
-          from: "typingexams",
-          localField: "examId",
-          foreignField: "_id",
-          as: "exam",
-        },
-      },
-
-      {
-        $unwind: {
-          path: "$exam",
-          preserveNullAndEmptyArrays: false,
-        },
-      },
-
-      {
-        $sort: {
-          createdAt: -1,
-        },
-      },
-
-      {
-        $facet: {
-          data: [{ $skip: skip }, { $limit: limit }],
-
-          metadata: [
-            {
-              $count: "total",
-            },
-          ],
-        },
-      },
-    ]);
-
-    const total = result.metadata[0]?.total || 0;
-
-    return res.status(200).json({
-      success: true,
-      data: result.data,
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
-        hasNextPage: page < Math.ceil(total / limit),
-        hasPreviousPage: page > 1,
-      },
-    });
+    return res.status(200).json({ success: true, data });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
-/**
- * Get specification by examId
- *
- * GET /api/v1/admin/exam-specifications/:examId
- */
+// GET /exam-specifications/:examId
+// GET /exam-specifications/:examId
 export async function getExamSpecification(req, res, next) {
   try {
     const { examId } = req.params;
 
-    if (!mongoose.isValidObjectId(examId)) {
+    if (!OBJECT_ID_RE.test(examId)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid examId",
+        message: "Invalid exam ID.",
       });
     }
 
-    const specification = await ExamSpecification.aggregate([
-      {
-        $match: {
-          examId: new mongoose.Types.ObjectId(examId),
-        },
-      },
+    const specification = await ExamSpecification.findOne({
+      examId,
+      status: "PUBLISHED",
+    })
+      .select(DETAIL_HIDDEN_FIELDS)
+      .lean();
 
-      {
-        $lookup: {
-          from: "typingexams",
-          localField: "examId",
-          foreignField: "_id",
-          as: "exam",
-        },
-      },
-
-      {
-        $unwind: {
-          path: "$exam",
-          preserveNullAndEmptyArrays: false,
-        },
-      },
-
-      {
-        $limit: 1,
-      },
-    ]);
-
-    if (!specification.length) {
+    if (!specification) {
       return res.status(404).json({
         success: false,
-        message: "Exam specification not found",
+        message: "Exam specification not found.",
       });
     }
+
+    setCacheHeaders(res);
 
     return res.status(200).json({
       success: true,
-      data: specification[0],
+      message: "Exam specification retrieved successfully.",
+      data: specification,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -226,6 +181,7 @@ export async function getExamSpecification(req, res, next) {
  * ACTIVE PASSAGES
  * =========================================================
  */
+
 export async function listActivePassages(req, res) {
   const query = {
     status: "ACTIVE",
@@ -246,16 +202,6 @@ export async function listActivePassages(req, res) {
  * =========================================================
  * START ATTEMPT
  * =========================================================
- *
- * Existing flow is preserved:
- *
- *   exam
- *     ↓
- *   passage
- *     ↓
- *   examCode
- *     ↓
- *   attempt
  */
 
 export async function startAttempt(req, res) {
@@ -290,7 +236,6 @@ export async function startAttempt(req, res) {
 
   const isDemo = passage.guestAccess === true;
 
-  // The route selected by the client must match the passage access type.
   if (req.isDemo === true && !isDemo) {
     return fail(
       res,
@@ -303,7 +248,6 @@ export async function startAttempt(req, res) {
     return fail(res, 403, "Demo passages must use the demo start endpoint.");
   }
 
-  // Actual passages require authentication.
   if (!isDemo && !authenticatedUserId) {
     return fail(res, 401, "Authentication required.");
   }
@@ -320,10 +264,6 @@ export async function startAttempt(req, res) {
   if (passageWords > 1000) {
     return fail(res, 422, "Passage cannot contain more than 1000 words.");
   }
-
-  // --------------------------------------------------
-  // CREATE ATTEMPT
-  // --------------------------------------------------
 
   const startedAt = new Date();
 
@@ -360,10 +300,6 @@ export async function startAttempt(req, res) {
     status: "STARTED",
   });
 
-  // --------------------------------------------------
-  // STORE GUEST TOKEN IN ATTEMPT-SPECIFIC COOKIE
-  // --------------------------------------------------
-
   if (guestAccessToken) {
     res.cookie(`typing_guest_${attempt.id}`, guestAccessToken, {
       httpOnly: true,
@@ -373,10 +309,6 @@ export async function startAttempt(req, res) {
       path: "/",
     });
   }
-
-  // --------------------------------------------------
-  // SUCCESS RESPONSE
-  // --------------------------------------------------
 
   return ok(
     res,
@@ -408,13 +340,16 @@ function serializeTypingResult(result) {
 
   const data = result.toObject ? result.toObject() : result;
   const rawExamResult = data.officialResult ?? null;
+
   const defaultMetricType =
     data.examType === "HYBRID"
       ? "WPM_AND_CPM"
       : data.examType === "CHARACTER"
         ? "CPM"
         : "WPM";
+
   const storedAnalytics = data.analytics ?? {};
+
   const analytics = {
     ...storedAnalytics,
     metricType: storedAnalytics.available
@@ -433,7 +368,6 @@ function serializeTypingResult(result) {
       metrics,
       errorBreakdown,
       performanceAnalysis,
-
       expectedWords,
       typedWords,
       correctWords,
@@ -444,7 +378,6 @@ function serializeTypingResult(result) {
       grossWpm,
       correctWpm,
       elapsedSeconds: examElapsedSeconds,
-
       marksObtained,
       maximumMarks,
       percentage,
@@ -454,13 +387,11 @@ function serializeTypingResult(result) {
       marksPassed,
       passed,
       status,
-
       ...cleanExamResult
     } = rawExamResult;
 
     examResult = cleanExamResult;
 
-    // Preserve SSC's exam-specific error assessment.
     if (rawExamResult.assessmentType !== "QUALIFYING_ONLY") {
       delete examResult.errors;
     }
@@ -477,13 +408,8 @@ function serializeTypingResult(result) {
     language: data.language,
     elapsedSeconds: data.elapsedSeconds,
 
-    // Generic typing result.
     coreResult: data.coreResult ?? null,
-
-    // Exam-specific assessment.
     examResult,
-
-    // Typing performance analytics.
     analytics,
 
     createdAt: data.createdAt,
@@ -617,6 +543,7 @@ const RESULT_SUMMARY_PROJECTION = [
 
 function getCoreParts(coreResult = {}) {
   const hybrid = coreResult.hybrid ?? {};
+
   return {
     word: coreResult.word ?? hybrid.word ?? null,
     character: coreResult.character ?? hybrid.character ?? null,
@@ -660,6 +587,7 @@ function getCompactCoreMetrics(coreResult, examType) {
 
 function getCoreCountSummary(coreResult, examType) {
   const { word, character } = getCoreParts(coreResult);
+
   const words =
     word && examType !== "CHARACTER"
       ? {
@@ -671,6 +599,7 @@ function getCoreCountSummary(coreResult, examType) {
           extra: word.extraWords ?? 0,
         }
       : null;
+
   const characters =
     character && examType !== "WORD"
       ? {
@@ -682,11 +611,14 @@ function getCoreCountSummary(coreResult, examType) {
           extra: character.extraCharacters ?? 0,
         }
       : null;
+
   const categories = ["incorrect", "missing", "extra"];
+
   const errors = Object.fromEntries(
     categories.map((category) => {
       const wordCount = words?.[category] ?? 0;
       const characterCount = characters?.[category] ?? 0;
+
       return [
         category,
         {
@@ -703,34 +635,43 @@ function getCoreCountSummary(coreResult, examType) {
 
 export function serializeCompactTypingResult(result, exam, passage, attempt) {
   if (!result) return null;
+
   const data = result.toObject ? result.toObject() : result;
   const official = data.officialResult ?? {};
   const qualification = official.qualification ?? {};
+
   const marksSystem = ["MARKS_ONLY", "MARKS_AND_SPEED"].includes(
     official.assessmentType,
   );
+
   const response = {
     attemptId: data.attemptId ?? attempt?._id,
     resultId: data._id ?? null,
+
     exam: {
       id: exam?._id ?? data.examId,
       name: exam?.name ?? official.exam ?? null,
       code: exam?.code ?? official.examCode ?? official.engineId ?? null,
       type: data.examType,
     },
+
     passage: {
       id: data.passageId ?? attempt?.passageId,
       title: passage?.title ?? null,
       language: passage?.language ?? data.language ?? null,
     },
+
     submittedAt: attempt?.submittedAt ?? data.createdAt ?? null,
     elapsedSeconds: data.elapsedSeconds,
+
     qualification: {
       passed: qualification.passed ?? data.qualified ?? null,
       status: qualification.status ?? null,
       reasons: qualification.reasons ?? [],
+
       criteria: {
         speed: official.speed ?? null,
+
         errors: official.errors
           ? {
               count: official.errors.count,
@@ -742,13 +683,16 @@ export function serializeCompactTypingResult(result, exam, passage, attempt) {
           : null,
       },
     },
+
     coreMetrics: getCompactCoreMetrics(data.coreResult, data.examType),
     summary: getCoreCountSummary(data.coreResult, data.examType),
+
     verification: {
       officialCalculationAvailable:
         data.officialCalculationAvailable ??
         official.verification?.officialCalculationAvailable ??
         false,
+
       reason:
         data.officialCalculationReason ?? official.verification?.reason ?? null,
     },
@@ -756,6 +700,7 @@ export function serializeCompactTypingResult(result, exam, passage, attempt) {
 
   if (marksSystem && official.marks) {
     response.marks = official.marks;
+
     response.qualification.criteria.marks = {
       minimumPassingMarks: official.marks.minimumPassingMarks ?? null,
       passed: official.marks.passed ?? null,
@@ -816,42 +761,54 @@ export function buildTypingAnalyticsResponse(data) {
   const summary = getCoreCountSummary(data.coreResult, data.examType);
   const persisted = data.analytics ?? {};
   const speedTimeline = persisted.speedTimeline ?? [];
+
   const wordSpeeds = speedTimeline
     .map((point) => point.grossWpm ?? point.correctWpm)
     .filter(Number.isFinite);
+
   const characterSpeeds = speedTimeline
     .map((point) => point.grossCpm ?? point.correctCpm)
     .filter(Number.isFinite);
+
   const lowest = (speeds) => (speeds.length ? Math.min(...speeds) : null);
+
   const fastestPoint = speedTimeline.reduce((best, point) => {
     const speed =
       point.grossWpm ?? point.grossCpm ?? point.correctWpm ?? point.correctCpm;
+
     const bestSpeed =
       best?.grossWpm ?? best?.grossCpm ?? best?.correctWpm ?? best?.correctCpm;
+
     return Number.isFinite(speed) && (!best || speed > bestSpeed)
       ? point
       : best;
   }, null);
+
   const slowestPoint = speedTimeline.reduce((slowest, point) => {
     const speed =
       point.grossWpm ?? point.grossCpm ?? point.correctWpm ?? point.correctCpm;
+
     const slowestSpeed =
       slowest?.grossWpm ??
       slowest?.grossCpm ??
       slowest?.correctWpm ??
       slowest?.correctCpm;
+
     return Number.isFinite(speed) && (!slowest || speed < slowestSpeed)
       ? point
       : slowest;
   }, null);
+
   const firstAccuracy =
     speedTimeline[0]?.wordAccuracy ??
     speedTimeline[0]?.characterAccuracy ??
     speedTimeline[0]?.accuracy;
+
   const lastAccuracy =
     speedTimeline.at(-1)?.wordAccuracy ??
     speedTimeline.at(-1)?.characterAccuracy ??
     speedTimeline.at(-1)?.accuracy;
+
   const accuracyTrend =
     Number.isFinite(firstAccuracy) && Number.isFinite(lastAccuracy)
       ? lastAccuracy > firstAccuracy
@@ -866,16 +823,20 @@ export function buildTypingAnalyticsResponse(data) {
     lowestWpm: data.examType !== "CHARACTER" ? lowest(wordSpeeds) : undefined,
     lowestCpm: data.examType !== "WORD" ? lowest(characterSpeeds) : undefined,
   };
+
   if (data.examType === "CHARACTER") delete analytics.lowestWpm;
   if (data.examType === "WORD") delete analytics.lowestCpm;
 
   const isCharacter = data.examType === "CHARACTER";
   const isHybrid = data.examType === "HYBRID";
+
   const speedUnit = isHybrid ? "WPM_AND_CPM" : isCharacter ? "CPM" : "WPM";
+
   const timeline = speedTimeline.map((point) => {
     const speed = isCharacter
       ? (point.correctCpm ?? point.grossCpm ?? null)
       : (point.correctWpm ?? point.grossWpm ?? null);
+
     const accuracy = isCharacter
       ? (point.characterAccuracy ?? point.accuracy ?? null)
       : (point.wordAccuracy ?? point.accuracy ?? null);
@@ -898,25 +859,28 @@ export function buildTypingAnalyticsResponse(data) {
   });
 
   const errorCounts = summary.errors ?? {};
+
   const totalErrors = Object.values(errorCounts).reduce(
     (total, item) => total + (Number(item?.total) || 0),
     0,
   );
+
   const correctCount = isCharacter
     ? (summary.characters?.correct ?? 0)
     : (summary.words?.correct ?? 0);
+
   const incorrectCount = isCharacter
     ? (summary.characters?.incorrect ?? 0)
     : (summary.words?.incorrect ?? 0);
+
   const missingCount = isCharacter
     ? (summary.characters?.missing ?? 0)
     : (summary.words?.missing ?? 0);
+
   const extraCount = isCharacter
     ? (summary.characters?.extra ?? 0)
     : (summary.words?.extra ?? 0);
 
-  // Chart datasets are derived only from the stored core result and typing
-  // timeline. The frontend can render these directly; unavailable data stays null.
   const charts = {
     speedTrend: {
       available: timeline.some((point) => Number.isFinite(point.speed)),
@@ -927,6 +891,7 @@ export function buildTypingAnalyticsResponse(data) {
         ...(isHybrid ? { characterSpeed } : {}),
       })),
     },
+
     accuracyTrend: {
       available: timeline.some((point) => Number.isFinite(point.accuracy)),
       unit: "PERCENT",
@@ -936,6 +901,7 @@ export function buildTypingAnalyticsResponse(data) {
         ...(isHybrid ? { characterAccuracy } : {}),
       })),
     },
+
     typingVolume: {
       available: timeline.length > 0,
       data: timeline.map((point) => ({
@@ -944,6 +910,7 @@ export function buildTypingAnalyticsResponse(data) {
         typedCharacters: point.typedCharacters,
       })),
     },
+
     correctVsIncorrect: {
       available: timeline.length > 0,
       data: timeline.map((point) => ({
@@ -952,6 +919,7 @@ export function buildTypingAnalyticsResponse(data) {
         incorrect: isCharacter
           ? point.incorrectCharacters
           : point.incorrectWords,
+
         ...(isHybrid
           ? {
               correctCharacters: point.correctCharacters,
@@ -960,8 +928,10 @@ export function buildTypingAnalyticsResponse(data) {
           : {}),
       })),
     },
+
     errorBreakdown: {
       available: true,
+
       data: [
         {
           type: "incorrect",
@@ -994,16 +964,20 @@ export function buildTypingAnalyticsResponse(data) {
             : {}),
         },
       ],
+
       total: totalErrors,
     },
+
     accuracyBreakdown: {
       available: true,
+
       data: [
         { type: "correct", count: correctCount },
         { type: "incorrect", count: incorrectCount },
         { type: "missing", count: missingCount },
         { type: "extra", count: extraCount },
       ],
+
       ...(isHybrid
         ? {
             word: {
@@ -1012,6 +986,7 @@ export function buildTypingAnalyticsResponse(data) {
               missing: summary.words?.missing ?? 0,
               extra: summary.words?.extra ?? 0,
             },
+
             character: {
               correct: summary.characters?.correct ?? 0,
               incorrect: summary.characters?.incorrect ?? 0,
@@ -1021,9 +996,11 @@ export function buildTypingAnalyticsResponse(data) {
           }
         : {}),
     },
+
     speedDistribution: {
       available: timeline.some((point) => Number.isFinite(point.speed)),
       unit: speedUnit,
+
       data: timeline
         .filter((point) => Number.isFinite(point.speed))
         .map((point) => ({
@@ -1032,18 +1009,23 @@ export function buildTypingAnalyticsResponse(data) {
           ...(isHybrid ? { characterSpeed: point.characterSpeed } : {}),
         })),
     },
+
     intervalPerformance: {
       available: timeline.length > 0,
+
       data: timeline.map((point) => ({
         interval: point.interval,
         startSeconds: point.startSeconds,
         endSeconds: point.endSeconds,
         speed: point.speed,
         accuracy: point.accuracy,
+
         correct: isCharacter ? point.correctCharacters : point.correctWords,
+
         incorrect: isCharacter
           ? point.incorrectCharacters
           : point.incorrectWords,
+
         ...(isHybrid
           ? {
               characterSpeed: point.characterSpeed,
@@ -1054,18 +1036,23 @@ export function buildTypingAnalyticsResponse(data) {
           : {}),
       })),
     },
+
     speedSummary: {
       available: timeline.some((point) => Number.isFinite(point.speed)),
       unit: speedUnit,
+
       average: isCharacter
         ? (analytics.averageCpm ?? null)
         : (analytics.averageWpm ?? null),
+
       highest: isCharacter
         ? (analytics.highestCpm ?? null)
         : (analytics.highestWpm ?? null),
+
       lowest: isCharacter
         ? (analytics.lowestCpm ?? null)
         : (analytics.lowestWpm ?? null),
+
       ...(isHybrid
         ? {
             character: {
@@ -1089,6 +1076,7 @@ export function buildTypingAnalyticsResponse(data) {
     summary,
     analytics,
     charts,
+
     insights: {
       fastestInterval: fastestPoint?.interval ?? null,
       slowestInterval: slowestPoint?.interval ?? null,
@@ -1099,12 +1087,14 @@ export function buildTypingAnalyticsResponse(data) {
 
 function detailMapExpression(paths, unit, type) {
   const contentKey = unit === "WORD" ? "word" : "character";
+
   const expected =
     type === "incorrect"
       ? "$$item.expected"
       : type === "missing"
         ? { $ifNull: [`$$item.${contentKey}`, null] }
         : null;
+
   const typed =
     type === "incorrect"
       ? "$$item.typed"
@@ -1118,7 +1108,9 @@ function detailMapExpression(paths, unit, type) {
         (fallback, path) => ({ $ifNull: [`$${path}`, fallback] }),
         [],
       ),
+
       as: "item",
+
       in: {
         unit: { $literal: unit },
         type: { $literal: type },
@@ -1144,6 +1136,7 @@ export function buildResultDetailsPipeline({
     `coreResult.word.errors.${type}`,
     `coreResult.hybrid.word.errors.${type}`,
   ];
+
   const characterPaths = [
     `coreResult.character.errors.${type}`,
     `coreResult.hybrid.character.errors.${type}`,
@@ -1158,11 +1151,13 @@ export function buildResultDetailsPipeline({
         ...(isDemo ? { expiresAt: { $gt: new Date() } } : {}),
       },
     },
+
     {
       $project: {
         _id: 1,
         attemptId: 1,
         examType: 1,
+
         records: {
           $concatArrays: [
             detailMapExpression(wordPaths, "WORD", type),
@@ -1171,6 +1166,7 @@ export function buildResultDetailsPipeline({
         },
       },
     },
+
     {
       $project: {
         _id: 1,
@@ -1180,6 +1176,7 @@ export function buildResultDetailsPipeline({
         records: { $slice: ["$records", skip, limit] },
       },
     },
+
     { $limit: 1 },
   ];
 }
@@ -1200,22 +1197,145 @@ function numberOrNull(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+function metricOrZero(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function buildStoredCoreResult(coreResult = {}) {
+  const word = coreResult.word ?? coreResult.hybrid?.word ?? null;
+  const character =
+    coreResult.character ?? coreResult.hybrid?.character ?? null;
+
+  return {
+    word: word
+      ? {
+          expectedWords: metricOrZero(word.expectedWords),
+          typedWords: metricOrZero(word.typedWords),
+          correctWords: metricOrZero(word.correctWords),
+          incorrectWords: metricOrZero(word.incorrectWords),
+          missingWords: metricOrZero(word.missingWords),
+          extraWords: metricOrZero(word.extraWords),
+          accuracy: metricOrZero(word.accuracy),
+          grossWpm: metricOrZero(word.grossWpm),
+          correctWpm: metricOrZero(word.correctWpm),
+          elapsedSeconds: metricOrZero(word.elapsedSeconds),
+        }
+      : null,
+    character: character
+      ? {
+          expectedCharacters: metricOrZero(
+            character.textMetrics?.expectedCharacters ??
+              character.expectedCharacters,
+          ),
+          typedCharacters: metricOrZero(
+            character.textMetrics?.typedCharacters ?? character.typedCharacters,
+          ),
+          correctCharacters: metricOrZero(
+            character.textMetrics?.correctCharacters ??
+              character.correctCharacters,
+          ),
+          incorrectCharacters: metricOrZero(
+            character.textMetrics?.incorrectCharacters ??
+              character.incorrectCharacters,
+          ),
+          missingCharacters: metricOrZero(
+            character.textMetrics?.missingCharacters ??
+              character.missingCharacters,
+          ),
+          extraCharacters: metricOrZero(
+            character.textMetrics?.extraCharacters ?? character.extraCharacters,
+          ),
+          accuracy: metricOrZero(
+            character.accuracyMetrics?.expectedCharacterAccuracy ??
+              character.accuracy,
+          ),
+          grossCpm: metricOrZero(
+            character.speedMetrics?.grossCpm ?? character.grossCpm,
+          ),
+          correctCpm: metricOrZero(
+            character.speedMetrics?.correctCpm ?? character.correctCpm,
+          ),
+          elapsedSeconds: metricOrZero(
+            character.timeMetrics?.elapsedSeconds ?? character.elapsedSeconds,
+          ),
+        }
+      : null,
+  };
+}
+
+/**
+ * Convert frontend performance snapshots into the format
+ * expected by the core engines.
+ *
+ * Frontend:
+ * {
+ *   elapsedMs: 60000,
+ *   typedText: "..."
+ * }
+ *
+ * Core engine:
+ * {
+ *   elapsedSeconds: 60,
+ *   typedText: "..."
+ * }
+ */
 export function finalizePerformanceTimeline(
   performanceTimeline,
   finalTypedText,
   elapsedSeconds,
 ) {
   if (performanceTimeline === undefined) return null;
-  if (
-    performanceTimeline.some(
-      (snapshot) => snapshot.elapsedSeconds > elapsedSeconds,
-    )
-  ) {
-    throw new RangeError("Performance timeline exceeds the attempt duration.");
+
+  if (!Array.isArray(performanceTimeline)) {
+    throw new TypeError("Performance timeline must be an array.");
   }
 
-  const timeline = [...performanceTimeline];
-  const finalSnapshot = { elapsedSeconds, typedText: finalTypedText };
+  const timeline = performanceTimeline.map((snapshot) => {
+    const snapshotElapsedSeconds =
+      snapshot.elapsedSeconds ??
+      (Number.isFinite(snapshot.elapsedMs) ? snapshot.elapsedMs / 1000 : null);
+
+    if (
+      !Number.isFinite(snapshotElapsedSeconds) ||
+      snapshotElapsedSeconds < 0
+    ) {
+      throw new RangeError("Invalid performance timeline timestamp.");
+    }
+
+    if (snapshotElapsedSeconds > elapsedSeconds) {
+      throw new RangeError(
+        "Performance timeline exceeds the attempt duration.",
+      );
+    }
+
+    if (typeof snapshot.typedText !== "string") {
+      throw new TypeError(
+        "Every performance timeline snapshot must contain typedText.",
+      );
+    }
+
+    return {
+      elapsedSeconds: snapshotElapsedSeconds,
+      typedText: snapshot.typedText,
+    };
+  });
+
+  timeline.sort((a, b) => a.elapsedSeconds - b.elapsedSeconds);
+
+  for (let index = 1; index < timeline.length; index += 1) {
+    if (timeline[index].elapsedSeconds === timeline[index - 1].elapsedSeconds) {
+      throw new RangeError(
+        "Performance timeline contains duplicate timestamps.",
+      );
+    }
+  }
+
+  const finalSnapshot = {
+    elapsedSeconds,
+    typedText: finalTypedText,
+  };
+
   const lastSnapshot = timeline.at(-1);
 
   if (lastSnapshot?.elapsedSeconds === elapsedSeconds) {
@@ -1227,12 +1347,63 @@ export function finalizePerformanceTimeline(
   return timeline;
 }
 
+/**
+ * Get the attempt duration reported by the frontend's cumulative timeline or
+ * editing events. Either array may be omitted by older clients.
+ */
+function getFrontendElapsedSeconds(performanceTimeline, inputEvents) {
+  let latestElapsedSeconds = null;
+
+  function includeElapsed(value) {
+    if (
+      Number.isFinite(value) &&
+      value >= 0 &&
+      (latestElapsedSeconds === null || value > latestElapsedSeconds)
+    ) {
+      latestElapsedSeconds = value;
+    }
+  }
+
+  if (Array.isArray(performanceTimeline)) {
+    for (const snapshot of performanceTimeline) {
+      const elapsedSeconds =
+        snapshot?.elapsedSeconds ??
+        (Number.isFinite(snapshot?.elapsedMs)
+          ? snapshot.elapsedMs / 1000
+          : null);
+
+      includeElapsed(elapsedSeconds);
+    }
+  }
+
+  if (Array.isArray(inputEvents)) {
+    for (const event of inputEvents) {
+      const elapsedSeconds =
+        event?.elapsedSeconds ??
+        (Number.isFinite(event?.elapsedMs) ? event.elapsedMs / 1000 : null);
+
+      includeElapsed(elapsedSeconds);
+    }
+  }
+
+  return latestElapsedSeconds;
+}
+
+/**
+ * Map core word and character timelines into the existing
+ * TypingResult analytics structure.
+ *
+ * This preserves your existing analytics storage structure.
+ */
 function buildTypingAnalytics(coreResult, examType) {
   const wordTimeline = coreResult.word?.performanceTimeline ?? [];
   const characterTimeline = coreResult.character?.performanceTimeline ?? [];
+
   const wordSummary = coreResult.word?.performanceSummary;
   const characterSummary = coreResult.character?.performanceSummary;
+
   const pointCount = Math.max(wordTimeline.length, characterTimeline.length);
+
   const metricType =
     examType === "HYBRID"
       ? "WPM_AND_CPM"
@@ -1252,24 +1423,31 @@ function buildTypingAnalytics(coreResult, examType) {
   const speedTimeline = Array.from({ length: pointCount }, (_, index) => {
     const word = wordTimeline[index];
     const character = characterTimeline[index];
+
     return {
       minute: index + 1,
       interval: index + 1,
+
       startSeconds: word?.startSeconds ?? character?.startSeconds ?? 0,
+
       endSeconds: word?.endSeconds ?? character?.endSeconds ?? 0,
+
       intervalSeconds: word?.intervalSeconds ?? character?.intervalSeconds ?? 0,
+
       typedWords: word?.typedWords,
       correctWords: word?.correctWords,
       incorrectWords: word?.incorrectWords,
       grossWpm: word?.grossWpm,
       correctWpm: word?.correctWpm,
       wordAccuracy: word?.accuracy,
+
       typedCharacters: character?.typedCharacters,
       correctCharacters: character?.correctCharacters,
       incorrectCharacters: character?.incorrectCharacters,
       grossCpm: character?.grossCpm,
       correctCpm: character?.correctCpm,
       characterAccuracy: character?.accuracy,
+
       accuracy:
         examType === "WORD"
           ? word?.accuracy
@@ -1295,6 +1473,7 @@ function buildTypingAnalytics(coreResult, examType) {
   if (examType !== "WORD") {
     analytics.highestCpm = characterSummary?.highestCpm ?? null;
     analytics.averageCpm = characterSummary?.averageCpm ?? null;
+
     analytics.averageCharacterAccuracy =
       characterSummary?.averageAccuracy ?? null;
   }
@@ -1316,12 +1495,12 @@ function buildTypingAnalytics(coreResult, examType) {
  */
 
 export async function submitAttempt(req, res) {
-  const { typedText, submissionId, performanceTimeline } = req.validatedBody;
-  const submittedTimeline = performanceTimeline ?? [];
+  // --------------------------------------------------
+  // FRONTEND SUBMISSION INPUT
+  // --------------------------------------------------
 
-  // --------------------------------------------------
-  // AUTHENTICATED USER
-  // --------------------------------------------------
+  const { typedText, submissionId, performanceTimeline, inputEvents } =
+    req.validatedBody;
 
   const authenticatedUserId = req.user ? userId(req) : null;
 
@@ -1330,6 +1509,7 @@ export async function submitAttempt(req, res) {
   // --------------------------------------------------
 
   const attempt = req.typingAttempt;
+
   if (!attempt) {
     return fail(res, 404, "Attempt not found");
   }
@@ -1350,9 +1530,6 @@ export async function submitAttempt(req, res) {
   // --------------------------------------------------
   // AUTHENTICATION
   // --------------------------------------------------
-
-  // Regular attempts require authentication and ownership.
-  // Demo ownership/token access has already been checked by middleware.
 
   if (!isDemo) {
     if (!authenticatedUserId) {
@@ -1393,12 +1570,14 @@ export async function submitAttempt(req, res) {
           marks: officialResult.marks ?? null,
           speed: officialResult.speed ?? null,
           qualification: officialResult.qualification ?? null,
+
           verification: officialResult.verification ?? {
             officialCalculationAvailable:
               existingResult.officialCalculationAvailable ?? false,
             reason: existingResult.officialCalculationReason ?? null,
           },
         },
+
         idempotent: true,
       });
     }
@@ -1470,9 +1649,20 @@ export async function submitAttempt(req, res) {
     return fail(res, 400, "Invalid attempt timing information.");
   }
 
-  const elapsed = Math.max(
+  const serverElapsed = Math.max(
     0.001,
     Math.min((nowMs - startedAtMs) / 1000, durationSeconds),
+  );
+
+  // Prefer frontend elapsed time when it is present. The payload may contain
+  // either the cumulative performance snapshots or the input event list.
+  const frontendElapsed = getFrontendElapsedSeconds(
+    performanceTimeline,
+    inputEvents,
+  );
+  const elapsed = Math.max(
+    0.001,
+    Math.min(frontendElapsed ?? serverElapsed, durationSeconds),
   );
 
   // --------------------------------------------------
@@ -1487,23 +1677,31 @@ export async function submitAttempt(req, res) {
     return fail(res, 400, "Invalid typed text.");
   }
 
-  const safePerformanceTimeline =
-    performanceTimeline === undefined
-      ? undefined
-      : performanceTimeline
-          .filter(
-            (snapshot) =>
-              Number.isFinite(snapshot.elapsedSeconds) &&
-              snapshot.elapsedSeconds >= 0 &&
-              snapshot.elapsedSeconds <= elapsed,
-          )
-          .sort((a, b) => a.elapsedSeconds - b.elapsedSeconds);
+  // --------------------------------------------------
+  // PERFORMANCE TIMELINE CONVERSION
+  // --------------------------------------------------
 
-  const finalizedPerformanceTimeline = finalizePerformanceTimeline(
-    safePerformanceTimeline,
-    finalTypedText,
-    elapsed,
-  );
+  let finalizedPerformanceTimeline;
+
+  try {
+    finalizedPerformanceTimeline = finalizePerformanceTimeline(
+      performanceTimeline,
+      finalTypedText,
+      elapsed,
+    );
+  } catch (error) {
+    return fail(res, 400, error.message || "Invalid performance timeline.");
+  }
+
+  // --------------------------------------------------
+  // INPUT EVENTS
+  // --------------------------------------------------
+
+  // Preserve the original frontend event structure.
+  // Event validation and event-based analytics are handled
+  // by your validation layer and core engines respectively.
+
+  const finalizedInputEvents = Array.isArray(inputEvents) ? inputEvents : [];
 
   // --------------------------------------------------
   // MINIMUM TYPING REQUIREMENT
@@ -1516,20 +1714,18 @@ export async function submitAttempt(req, res) {
     if (exam.examType === "WORD" || exam.examType === "HYBRID") {
       requiredUnits = String(attempt.originalText || "")
         .trim()
-        .split(/\s+/)
+        .split(/\s+/u)
         .filter(Boolean).length;
 
-      typedUnits = finalTypedText.trim().split(/\s+/).filter(Boolean).length;
+      typedUnits = finalTypedText.trim().split(/\s+/u).filter(Boolean).length;
     }
 
     if (exam.examType === "CHARACTER") {
       requiredUnits = String(attempt.originalText || "").length;
-
       typedUnits = finalTypedText.length;
     }
 
     const minimumTypedUnits = Math.ceil((requiredUnits * 2) / 3);
-
     const examFinished = elapsed >= durationSeconds;
 
     if (!examFinished && typedUnits < minimumTypedUnits) {
@@ -1549,8 +1745,6 @@ export async function submitAttempt(req, res) {
 
   let user = null;
 
-  // Guest-access attempts never fetch candidate information, including
-  // when the person using the demo is already signed in.
   if (!isDemo) {
     if (!authenticatedUserId) {
       return fail(res, 401, "Authentication required.");
@@ -1566,7 +1760,6 @@ export async function submitAttempt(req, res) {
       return fail(res, 404, "User not found.");
     }
 
-    // Never pass the Mongoose document or request-supplied fields onward.
     user = buildCalculationUser({
       isDemo: false,
       profile,
@@ -1582,10 +1775,17 @@ export async function submitAttempt(req, res) {
     examCode,
     examType: exam.examType,
     language: exam.language,
+
     expectedText: attempt.originalText,
     typedText: finalTypedText,
+
     elapsedSeconds: elapsed,
+
+    // Normalized cumulative snapshots.
     performanceTimeline: finalizedPerformanceTimeline,
+
+    // Original frontend editing-event data.
+    inputEvents: finalizedInputEvents,
   });
 
   if (!core) {
@@ -1602,8 +1802,6 @@ export async function submitAttempt(req, res) {
     user,
   });
 
-  // MPSC reports the category it actually assessed in its engine result.
-  // Store that value once on the attempt for retries and recovery.
   if (!isDemo && rawExamResult?.test?.categoryGroup) {
     attempt.categoryGroup = rawExamResult.test.categoryGroup;
     await attempt.save();
@@ -1641,10 +1839,6 @@ export async function submitAttempt(req, res) {
     const rawMarks = raw.marks ?? {};
     const rawSpeed = raw.speed ?? {};
 
-    // --------------------------------------------------
-    // ASSESSMENT TYPE
-    // --------------------------------------------------
-
     const hasMarks =
       rawMarks.maximum != null ||
       raw.maximumMarks != null ||
@@ -1666,19 +1860,13 @@ export async function submitAttempt(req, res) {
             ? "SPEED_ONLY"
             : "CUSTOM");
 
-    // --------------------------------------------------
-    // CALCULATION AVAILABILITY
-    // --------------------------------------------------
-
     const calculationAvailable =
       raw.calculationAvailable ??
       raw.calculation?.applicationCalculationAvailable ??
       raw.marks?.calculationAvailable ??
       true;
 
-    // --------------------------------------------------
     // MARKS
-    // --------------------------------------------------
 
     let marks = null;
 
@@ -1721,9 +1909,7 @@ export async function submitAttempt(req, res) {
       };
     }
 
-    // --------------------------------------------------
     // SPEED
-    // --------------------------------------------------
 
     let speed = null;
 
@@ -1782,16 +1968,12 @@ export async function submitAttempt(req, res) {
       };
     }
 
-    // --------------------------------------------------
     // EXAM-SPECIFIC ERROR ASSESSMENT
-    // --------------------------------------------------
 
     const errors =
       assessmentType === "QUALIFYING_ONLY" ? (raw.errors ?? null) : null;
 
-    // --------------------------------------------------
     // QUALIFICATION
-    // --------------------------------------------------
 
     let passed = null;
 
@@ -1863,7 +2045,6 @@ export async function submitAttempt(req, res) {
       reasons,
     };
 
-    // Preserve useful qualification thresholds and flags.
     for (const field of [
       "minimumWpm",
       "minimumCpm",
@@ -1890,12 +2071,7 @@ export async function submitAttempt(req, res) {
       qualification.errorPassed = errors?.passed ?? null;
     }
 
-    // --------------------------------------------------
-    // STANDARDIZED RESULT
-    // --------------------------------------------------
-
     const normalized = {
-      // Read historical engineId values while emitting the current examCode.
       examCode: raw.examCode ?? raw.engineId ?? examCode,
 
       assessmentType,
@@ -1903,7 +2079,6 @@ export async function submitAttempt(req, res) {
 
       marks,
       speed,
-
       qualification,
 
       verification: {
@@ -1921,7 +2096,6 @@ export async function submitAttempt(req, res) {
       },
     };
 
-    // Preserve exam identity where supplied.
     for (const field of [
       "authority",
       "exam",
@@ -1938,22 +2112,18 @@ export async function submitAttempt(req, res) {
       }
     }
 
-    // Preserve exam-specific error assessment.
     if (errors !== null) {
       normalized.errors = errors;
     }
 
-    // Preserve test configuration.
     if (raw.test !== undefined) {
       normalized.test = raw.test;
     }
 
-    // Preserve official source reference.
     if (raw.officialSource !== undefined) {
       normalized.officialSource = raw.officialSource;
     }
 
-    // Keep useful formula metadata without version fields.
     if (raw.calculation) {
       normalized.calculation = {
         applicationCalculationAvailable:
@@ -1965,9 +2135,7 @@ export async function submitAttempt(req, res) {
           normalized.verification.officialCalculationAvailable,
 
         formulaType: raw.calculation.formulaType ?? null,
-
         expression: raw.calculation.expression ?? null,
-
         calculatedAt: raw.calculation.calculatedAt ?? null,
       };
     }
@@ -1978,7 +2146,7 @@ export async function submitAttempt(req, res) {
   const examResult = normalizeExamResult(rawExamResult, core);
 
   // --------------------------------------------------
-  // PART 3: MAP CORE ENGINE TIMELINE TO STORED ANALYTICS
+  // PART 3: BUILD ANALYTICS
   // --------------------------------------------------
 
   const analytics = buildTypingAnalytics(core, exam.examType);
@@ -1999,14 +2167,23 @@ export async function submitAttempt(req, res) {
       .update(finalTypedText, "utf8")
       .digest("hex");
   }
-  if (isDemo) attempt.expiresAt = expiresAt;
-  if (!recoveringSubmittedAttempt || isDemo) await attempt.save();
 
-  // Keep the guest's browser credential valid for the full result-retention
-  // window, which may be longer than the original exam recovery window.
+  if (isDemo) {
+    attempt.expiresAt = expiresAt;
+  }
+
+  if (!recoveringSubmittedAttempt || isDemo) {
+    await attempt.save();
+  }
+
+  // --------------------------------------------------
+  // EXTEND GUEST COOKIE RETENTION
+  // --------------------------------------------------
+
   if (isDemo && !attempt.userId) {
     const cookieName = `typing_guest_${attempt.id}`;
     const guestToken = req.cookies?.[cookieName];
+
     if (guestToken) {
       res.cookie(cookieName, guestToken, {
         httpOnly: true,
@@ -2037,8 +2214,6 @@ export async function submitAttempt(req, res) {
 
       examType: exam.examType,
 
-      // Save MPSC category snapshot.
-      // Guest-access and non-MPSC attempts use null.
       categoryGroup: isDemo
         ? null
         : (rawExamResult?.test?.categoryGroup ?? null),
@@ -2046,13 +2221,8 @@ export async function submitAttempt(req, res) {
       language: exam.language,
       elapsedSeconds: elapsed,
 
-      // Generic typing calculation.
-      coreResult: core,
-
-      // Exam-specific calculation.
+      coreResult: buildStoredCoreResult(core),
       officialResult: examResult,
-
-      // Typing performance timeline.
       analytics,
 
       officialCalculationAvailable:
@@ -2062,9 +2232,7 @@ export async function submitAttempt(req, res) {
         examResult.verification.reason ??
         "Official exam calculation is not verified.",
 
-      // Legacy database fields.
       marksObtained: examResult.marks?.obtained ?? null,
-
       maxMarks: examResult.marks?.maximum ?? null,
 
       finalScore: numberOrNull(
@@ -2075,7 +2243,6 @@ export async function submitAttempt(req, res) {
 
       qualificationReason: examResult.qualification.reasons.join(", ") || null,
 
-      // Formula metadata without engine version.
       formulaSnapshot: rawExamResult
         ? {
             examCode:
@@ -2122,8 +2289,6 @@ export async function submitAttempt(req, res) {
 
   // --------------------------------------------------
   // RESPONSE
-  // Return compact result information. Full summary and analytics
-  // remain available through their separate GET APIs.
   // --------------------------------------------------
 
   const officialResult = result.officialResult ?? {};
@@ -2143,12 +2308,14 @@ export async function submitAttempt(req, res) {
         marks: officialResult.marks ?? null,
         speed: officialResult.speed ?? null,
         qualification: officialResult.qualification ?? null,
+
         verification: officialResult.verification ?? {
           officialCalculationAvailable:
             result.officialCalculationAvailable ?? false,
           reason: result.officialCalculationReason ?? null,
         },
       },
+
       idempotent: false,
     },
     201,
@@ -2163,9 +2330,13 @@ export async function submitAttempt(req, res) {
 
 export async function getResultSummary(req, res) {
   const attempt = req.typingAttempt;
-  if (!attempt) return fail(res, 404, "Result not found.");
+
+  if (!attempt) {
+    return fail(res, 404, "Result not found.");
+  }
 
   const isDemo = attempt.isDemo === true;
+
   const result = await TypingResult.findOne({
     attemptId: attempt._id,
     userId: isDemo ? null : userId(req),
@@ -2175,13 +2346,17 @@ export async function getResultSummary(req, res) {
     .select(RESULT_SUMMARY_PROJECTION)
     .lean();
 
-  if (!result) return fail(res, 404, "Result not found.");
+  if (!result) {
+    return fail(res, 404, "Result not found.");
+  }
 
   const [exam, passage] = await Promise.all([
     TypingExam.findById(attempt.examId).select("name code").lean(),
     TypingPassage.findById(attempt.passageId).select("title language").lean(),
   ]);
+
   const summary = serializeCompactTypingResult(result, exam, passage, attempt);
+
   const official = result.officialResult ?? {};
 
   summary.attempt = {
@@ -2190,8 +2365,10 @@ export async function getResultSummary(req, res) {
     startedAt: attempt.startedAt,
     submittedAt: attempt.submittedAt ?? null,
   };
+
   summary.examType = result.examType;
   summary.language = result.language;
+
   summary.examPolicy = {
     assessmentType: official.assessmentType ?? null,
     speed: official.speed ?? null,
@@ -2205,9 +2382,13 @@ export async function getResultSummary(req, res) {
 
 export async function getStoredResultAnalytics(req, res) {
   const attempt = req.typingAttempt;
-  if (!attempt) return fail(res, 404, "Result not found.");
+
+  if (!attempt) {
+    return fail(res, 404, "Result not found.");
+  }
 
   const isDemo = attempt.isDemo === true;
+
   const result = await TypingResult.findOne({
     attemptId: attempt._id,
     userId: isDemo ? null : userId(req),
@@ -2217,7 +2398,10 @@ export async function getStoredResultAnalytics(req, res) {
     .select("_id attemptId analytics")
     .lean();
 
-  if (!result) return fail(res, 404, "Result not found.");
+  if (!result) {
+    return fail(res, 404, "Result not found.");
+  }
+
   return ok(res, {
     attemptId: result.attemptId,
     resultId: result._id,
@@ -2227,8 +2411,13 @@ export async function getStoredResultAnalytics(req, res) {
 
 export async function getResultAnalytics(req, res) {
   const attempt = req.typingAttempt;
-  if (!attempt) return fail(res, 404, "Result not found.");
+
+  if (!attempt) {
+    return fail(res, 404, "Result not found.");
+  }
+
   const isDemo = attempt.isDemo === true;
+
   const result = await TypingResult.findOne({
     attemptId: attempt._id,
     userId: isDemo ? null : userId(req),
@@ -2238,21 +2427,19 @@ export async function getResultAnalytics(req, res) {
     .select(ANALYTICS_RESULT_PROJECTION)
     .lean();
 
-  if (!result) return fail(res, 404, "Result not found.");
-  return ok(res, { analytics: buildTypingAnalyticsResponse(result) });
+  if (!result) {
+    return fail(res, 404, "Result not found.");
+  }
+
+  return ok(res, {
+    analytics: buildTypingAnalyticsResponse(result),
+  });
 }
 
 /**
  * =========================================================
  * GET RESULT DETAILS
  * =========================================================
- *
- * GET /result/:attemptId/details?type=incorrect&page=1&limit=20
- *
- * Supported types:
- * incorrect
- * missing
- * extra
  */
 
 export async function getResultDetails(req, res) {
@@ -2265,6 +2452,7 @@ export async function getResultDetails(req, res) {
   const isDemo = attempt.isDemo === true;
 
   const type = req.validatedQuery?.type ?? "incorrect";
+
   const page = Math.max(Number.parseInt(req.validatedQuery?.page, 10) || 1, 1);
 
   const limit = Math.min(
@@ -2294,6 +2482,7 @@ export async function getResultDetails(req, res) {
   return ok(res, {
     attemptId: attempt._id,
     type,
+
     pagination: {
       page,
       limit,
@@ -2301,6 +2490,7 @@ export async function getResultDetails(req, res) {
       totalPages: Math.ceil(result.total / limit),
       hasNextPage: page < Math.ceil(result.total / limit),
     },
+
     records: result.records,
   });
 }
@@ -2309,11 +2499,8 @@ export async function getResultDetails(req, res) {
  * =========================================================
  * COMPLETE RESULT VIEW
  * =========================================================
- *
- * Call this only after the frontend has finished requesting all result,
- * analytics and paginated detail data. It revokes the guest browser cookie;
- * it does not delete the temporary result or change attempt calculations.
  */
+
 export async function completeResultView(req, res) {
   const attempt = req.typingAttempt;
 
@@ -2342,14 +2529,19 @@ export async function completeResultView(req, res) {
  * GET ATTEMPT
  * =========================================================
  */
+
 export async function getAttempt(req, res) {
   const attempt = req.typingAttempt;
+
   if (!attempt) {
     return fail(res, 404, "Attempt not found");
   }
+
   const response = attempt.toObject ? attempt.toObject() : { ...attempt };
+
   delete response.originalText;
   delete response.guestAccessTokenHash;
+
   return ok(res, response);
 }
 

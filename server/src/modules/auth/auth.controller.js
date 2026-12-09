@@ -14,6 +14,8 @@ import EmailVerification from "../../models/Emailverification.js";
 const OTP_EXPIRY_MS = 5 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 
+const OTP_PURPOSES = ["verify_email", "password_reset"];
+
 export async function requestOtp(req, res, next) {
   try {
     const email = normalizeEmail(req.validatedBody.email);
@@ -29,8 +31,8 @@ export async function requestOtp(req, res, next) {
         },
       });
 
-    // Only allow supported OTP purposes.
-    if (!["verify_email", "password_reset"].includes(purpose)) {
+    // Validate OTP purpose.
+    if (!OTP_PURPOSES.includes(purpose)) {
       return res.status(400).json({
         success: false,
         message: "Invalid OTP purpose.",
@@ -39,7 +41,7 @@ export async function requestOtp(req, res, next) {
 
     const user = await User.findOne({ email });
 
-    // Signup verification: explicitly reject already registered emails.
+    // Email verification: reject already verified accounts.
     if (purpose === "verify_email" && user?.emailVerified) {
       return res.status(409).json({
         success: false,
@@ -47,7 +49,7 @@ export async function requestOtp(req, res, next) {
       });
     }
 
-    // Password reset: keep responses generic to prevent email enumeration.
+    // Password reset: only verified, active password accounts.
     if (purpose === "password_reset") {
       if (!user || !user.emailVerified || user.status !== "active") {
         return respond();
@@ -64,8 +66,10 @@ export async function requestOtp(req, res, next) {
     }
 
     const now = new Date();
+
     const cooldownStart = new Date(now.getTime() - OTP_RESEND_COOLDOWN_MS);
 
+    // Check resend cooldown.
     const recentChallenge = await OtpChallenge.exists({
       email,
       purpose,
@@ -76,28 +80,39 @@ export async function requestOtp(req, res, next) {
       return respond();
     }
 
+    // Generate OTP.
     const otp = String(randomInt(100000, 1000000));
+
     const codeHash = await bcrypt.hash(otp, 12);
 
+    // Invalidate previous OTP challenges and reset authorization.
     await OtpChallenge.updateMany(
       {
         email,
         purpose,
-        consumedAt: null,
       },
       {
-        $set: { consumedAt: now },
+        $set: {
+          consumedAt: now,
+          resetTokenHash: null,
+          resetTokenExpiresAt: null,
+        },
       },
     );
 
-    await OtpChallenge.create({
+    // Create a new OTP challenge.
+    const challenge = await OtpChallenge.create({
       email,
       purpose,
       codeHash,
       expiresAt: new Date(now.getTime() + OTP_EXPIRY_MS),
       attempts: 0,
       consumedAt: null,
+      resetTokenHash: null,
+      resetTokenExpiresAt: null,
     });
+
+    // Send OTP email.
     try {
       await sendOtpEmail({
         email,
@@ -105,14 +120,16 @@ export async function requestOtp(req, res, next) {
         purpose,
       });
     } catch (error) {
-      await OtpChallenge.updateMany(
+      // Consume only the challenge whose email delivery failed.
+      await OtpChallenge.updateOne(
         {
-          email,
-          purpose,
+          _id: challenge._id,
           consumedAt: null,
         },
         {
-          $set: { consumedAt: new Date() },
+          $set: {
+            consumedAt: new Date(),
+          },
         },
       );
 
@@ -127,25 +144,30 @@ export async function requestOtp(req, res, next) {
 
 const OTP_MAX_ATTEMPTS = 5;
 const VERIFICATION_TTL_MS = 10 * 60 * 1000;
+const RESET_TOKEN_TTL_MS = 10 * 60 * 1000;
 
 export async function verifyOtp(req, res, next) {
   try {
     const email = normalizeEmail(req.validatedBody.email);
     const { otp } = req.validatedBody;
-    const purpose = req.validatedBody.purpose || "verify_email";
+    const purpose = req.validatedBody.purpose;
 
-    if (!["verify_email", "password_reset"].includes(purpose)) {
+    // Validate OTP purpose.
+    if (!OTP_PURPOSES.includes(purpose)) {
       return res.status(400).json({
         success: false,
         message: "Invalid OTP purpose.",
       });
     }
 
+    const now = new Date();
+
+    // Find the latest valid OTP challenge.
     const challenge = await OtpChallenge.findOne({
       email,
       purpose,
       consumedAt: null,
-      expiresAt: { $gt: new Date() },
+      expiresAt: { $gt: now },
     })
       .sort({ createdAt: -1 })
       .select("+codeHash");
@@ -157,9 +179,19 @@ export async function verifyOtp(req, res, next) {
       });
     }
 
+    // Maximum OTP attempts reached.
     if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
-      challenge.consumedAt = new Date();
-      await challenge.save();
+      await OtpChallenge.updateOne(
+        {
+          _id: challenge._id,
+          consumedAt: null,
+        },
+        {
+          $set: {
+            consumedAt: now,
+          },
+        },
+      );
 
       return res.status(429).json({
         success: false,
@@ -172,14 +204,46 @@ export async function verifyOtp(req, res, next) {
 
     const isMatch = await bcrypt.compare(normalizedOtp, challenge.codeHash);
 
+    // Handle incorrect OTP using atomic attempt increment.
     if (!isMatch) {
-      challenge.attempts += 1;
+      const updatedChallenge = await OtpChallenge.findOneAndUpdate(
+        {
+          _id: challenge._id,
+          consumedAt: null,
+          expiresAt: { $gt: now },
+          attempts: { $lt: OTP_MAX_ATTEMPTS },
+        },
+        {
+          $inc: {
+            attempts: 1,
+          },
+        },
+        {
+          new: true,
+        },
+      );
 
-      if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
-        challenge.consumedAt = new Date();
+      if (!updatedChallenge) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid or expired verification code.",
+        });
       }
 
-      await challenge.save();
+      // Consume challenge after maximum attempts.
+      if (updatedChallenge.attempts >= OTP_MAX_ATTEMPTS) {
+        await OtpChallenge.updateOne(
+          {
+            _id: updatedChallenge._id,
+            consumedAt: null,
+          },
+          {
+            $set: {
+              consumedAt: new Date(),
+            },
+          },
+        );
+      }
 
       return res.status(400).json({
         success: false,
@@ -187,12 +251,84 @@ export async function verifyOtp(req, res, next) {
       });
     }
 
-    // OTP is valid. Consume it immediately.
-    challenge.consumedAt = new Date();
+    // Revalidate password-reset account eligibility.
+    if (purpose === "password_reset") {
+      const user = await User.findOne({ email }).select(
+        "_id emailVerified status",
+      );
+
+      if (!user || !user.emailVerified || user.status !== "active") {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid or expired verification code.",
+        });
+      }
+
+      const passwordIdentity = await AuthIdentity.exists({
+        userId: user._id,
+        provider: "password",
+      });
+
+      if (!passwordIdentity) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid or expired verification code.",
+        });
+      }
+    }
+
+    // Prepare password-reset authorization.
+    let resetToken;
+    let resetTokenHash;
+    let resetTokenExpiresAt;
+
+    if (purpose === "password_reset") {
+      resetToken = randomBytes(32).toString("hex");
+
+      resetTokenHash = createHash("sha256").update(resetToken).digest("hex");
+
+      resetTokenExpiresAt = new Date(now.getTime() + RESET_TOKEN_TTL_MS);
+    }
+
+    // Atomically consume OTP.
+    // Prevents multiple successful verifications of the same challenge.
+    const consumedChallenge = await OtpChallenge.findOneAndUpdate(
+      {
+        _id: challenge._id,
+        email,
+        purpose,
+        consumedAt: null,
+        expiresAt: { $gt: new Date() },
+        attempts: { $lt: OTP_MAX_ATTEMPTS },
+      },
+      {
+        $set: {
+          consumedAt: new Date(),
+          ...(purpose === "password_reset"
+            ? {
+                resetTokenHash,
+                resetTokenExpiresAt,
+              }
+            : {}),
+        },
+      },
+      {
+        new: true,
+      },
+    );
+
+    if (!consumedChallenge) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired verification code.",
+      });
+    }
+
+    // ==========================================
+    // EMAIL VERIFICATION
+    // ==========================================
 
     if (purpose === "verify_email") {
-      await challenge.save();
-
       await EmailVerification.findOneAndUpdate(
         { email },
         {
@@ -219,16 +355,9 @@ export async function verifyOtp(req, res, next) {
       });
     }
 
-    // Password reset
-    const resetToken = randomBytes(32).toString("hex");
-
-    challenge.resetTokenHash = createHash("sha256")
-      .update(resetToken)
-      .digest("hex");
-
-    challenge.resetTokenExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-    await challenge.save();
+    // ==========================================
+    // PASSWORD RESET AUTHORIZATION
+    // ==========================================
 
     return res.status(200).json({
       success: true,
@@ -237,7 +366,7 @@ export async function verifyOtp(req, res, next) {
         email,
         purpose,
         resetToken,
-        expiresIn: 600,
+        expiresIn: RESET_TOKEN_TTL_MS / 1000,
       },
     });
   } catch (error) {
@@ -745,28 +874,5 @@ export async function changePassword(req, res, next) {
     });
   } catch (error) {
     return next(error);
-  }
-}
-
-export async function getProfile(req, res, next) {
-  try {
-    const user = await User.findById(req.user.id).select("-__v").lean();
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "Profile fetched successfully",
-      data: {
-        user,
-      },
-    });
-  } catch (error) {
-    next(error);
   }
 }

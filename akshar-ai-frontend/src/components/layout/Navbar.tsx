@@ -461,17 +461,16 @@ export function Navbar() {
 
                       <div className="space-y-1 p-2">
                         <AccountLink
+                          to={ROUTES.profile}
+                          icon={<ClipboardList className="h-4 w-4" />}
+                        >
+                          Profile
+                        </AccountLink>
+                        <AccountLink
                           to={ROUTES.dashboard}
                           icon={<LayoutDashboard className="h-4 w-4" />}
                         >
                           Dashboard
-                        </AccountLink>
-
-                        <AccountLink
-                          to={ROUTES.myAttempts}
-                          icon={<ClipboardList className="h-4 w-4" />}
-                        >
-                          My Attempts
                         </AccountLink>
 
                         <AccountLink
@@ -687,13 +686,13 @@ export function Navbar() {
                     Dashboard
                   </MobileAccountLink>
 
-                  <MobileAccountLink
+                  {/* <MobileAccountLink
                     to={ROUTES.myAttempts}
                     onClick={closeMenus}
                     icon={<ClipboardList className="h-4 w-4" />}
                   >
                     My Attempts
-                  </MobileAccountLink>
+                  </MobileAccountLink> */}
 
                   <MobileAccountLink
                     to={ROUTES.results}

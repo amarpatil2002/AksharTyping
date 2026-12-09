@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TYPING_LANGUAGES } from "../../../constant/typing.constants.js";
+import { LANGUAGES } from "../../../constant/typing.constants.js";
 
 const objectId = z
   .string()
@@ -11,16 +11,36 @@ const passageStatus = z.enum(["ACTIVE", "INACTIVE"]);
 
 const examTypes = ["WORD", "CHARACTER", "HYBRID"];
 
-const supportedLanguageNames = Object.keys(TYPING_LANGUAGES);
-
 const languageSchema = z
   .string()
   .trim()
   .transform((value) => value.toLowerCase())
   .refine(
-    (value) => supportedLanguageNames.includes(value) || value === "bilingual",
+    (value) => LANGUAGES.includes(value) || value === "bilingual",
     "Unsupported typing language",
   );
+
+const textMetadataSchema = z
+  .object({
+    language: languageSchema,
+
+    script: z.string().trim().min(1).max(50),
+
+    inputMethod: z
+      .string()
+      .trim()
+      .min(1)
+      .max(50)
+      .transform((value) => value.toLowerCase()),
+
+    unicodeNormalization: z
+      .enum(["NFC", "NFD", "NFKC", "NFKD"])
+      .optional()
+      .default("NFC"),
+
+    font: z.string().trim().min(1).max(80).nullable().optional(),
+  })
+  .strict();
 
 const examFields = {
   name: z.string().trim().min(1).max(200),
@@ -40,9 +60,9 @@ const examFields = {
 
   post: z.string().trim().min(1).max(150),
 
-  language: languageSchema,
-
   examType: z.enum(examTypes),
+
+  textMetadata: textMetadataSchema,
 
   durationSeconds: z.coerce.number().int().min(1).max(7200),
 

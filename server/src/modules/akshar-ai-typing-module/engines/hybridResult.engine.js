@@ -136,6 +136,7 @@ function calculateHybridResult({
   wordOptions = {},
   characterOptions = {},
   performanceTimeline = null,
+  inputEvents = [],
 }) {
   if (typeof expectedText !== "string") {
     throw new TypeError("expectedText must be a string");
@@ -159,6 +160,10 @@ function calculateHybridResult({
     Array.isArray(characterOptions)
   ) {
     throw new TypeError("characterOptions must be an object");
+  }
+
+  if (!Array.isArray(inputEvents)) {
+    throw new TypeError("inputEvents must be an array");
   }
 
   if (!validatePerformanceTimelineInput(performanceTimeline)) {
@@ -187,6 +192,7 @@ function calculateHybridResult({
     elapsedSeconds: validElapsedSeconds,
     options: wordOptions,
     performanceTimeline,
+    inputEvents,
   });
 
   /**
@@ -207,6 +213,7 @@ function calculateHybridResult({
     elapsedSeconds: validElapsedSeconds,
     options: characterOptions,
     performanceTimeline,
+    inputEvents,
   });
 
   const result = {
@@ -266,7 +273,11 @@ function validateHybridResult(result) {
     return false;
   }
 
-  if (result.character.elapsedSeconds !== result.elapsedSeconds) {
+  const characterElapsedSeconds =
+    result.character.timeMetrics?.elapsedSeconds ??
+    result.character.elapsedSeconds;
+
+  if (characterElapsedSeconds !== result.elapsedSeconds) {
     return false;
   }
 

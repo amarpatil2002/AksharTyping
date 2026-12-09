@@ -1,18 +1,22 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { ROUTES } from "../../../app/config/routes";
-import { AuthLayout } from "../../../components/layout/AuthLayout";
+import {
+  AuthFooter,
+  AuthHeader,
+  AuthLayout,
+} from "../../../components/layout/AuthLayout";
 import { Button } from "../../../components/ui/Button";
 import { Input } from "../../../components/ui/Input";
-import { getApiErrorMessage } from "../../../shared/api/axios";
 import { useAuth } from "../context/useAuth";
 import {
   emailSchema,
-  getApiFieldErrors,
   getZodFieldErrors,
   registerSchema,
 } from "../validation/auth.validation";
+import { getApiSuccessMessage, parseApiError } from "../../../utils/apiError";
 
 interface RegisterLocationState {
   email?: string;
@@ -68,10 +72,11 @@ export function RegisterPage() {
     setSendingOtp(true);
 
     try {
-      await requestOtp({
+      const response: unknown = await requestOtp({
         email,
         purpose: "verify_email",
       });
+      toast.success(getApiSuccessMessage(response, "Verification code sent."));
 
       sessionStorage.setItem(PENDING_EMAIL_KEY, email);
 
@@ -84,14 +89,14 @@ export function RegisterPage() {
         },
       });
     } catch (requestError) {
-      const apiFieldErrors = getApiFieldErrors(requestError);
+      const parsed = parseApiError(requestError);
 
-      if (Object.keys(apiFieldErrors).length > 0) {
-        // Backend field validation → inline only
-        setFieldErrors(apiFieldErrors);
+      if (Object.keys(parsed.fieldErrors).length > 0) {
+        // Backend field validation → inline under the field
+        setFieldErrors(parsed.fieldErrors);
       } else {
-        // Backend/general error → Sonner only
-        toast.error(getApiErrorMessage(requestError));
+        // General API message → red toast (top-right)
+        toast.error(parsed.message);
       }
     } finally {
       setSendingOtp(false);
@@ -122,26 +127,27 @@ export function RegisterPage() {
     }
 
     try {
-      await register(validation.data);
+      const response: unknown = await register(validation.data);
+      toast.success(
+        getApiSuccessMessage(
+          response,
+          "Registration successful. Please sign in.",
+        ),
+      );
 
       sessionStorage.removeItem(VERIFIED_EMAIL_KEY);
       sessionStorage.removeItem(PENDING_EMAIL_KEY);
 
-      navigate(ROUTES.login, {
-        replace: true,
-        state: {
-          message: "Registration successful. Please sign in.",
-        },
-      });
+      navigate(ROUTES.login, { replace: true });
     } catch (requestError) {
-      const apiFieldErrors = getApiFieldErrors(requestError);
+      const parsed = parseApiError(requestError);
 
-      if (Object.keys(apiFieldErrors).length > 0) {
-        // Backend field validation → inline only
-        setFieldErrors(apiFieldErrors);
+      if (Object.keys(parsed.fieldErrors).length > 0) {
+        // Backend field validation → inline under the field
+        setFieldErrors(parsed.fieldErrors);
       } else {
-        // Backend/general/server error → Sonner only
-        toast.error(getApiErrorMessage(requestError));
+        // General API message → red toast (top-right)
+        toast.error(parsed.message);
       }
     } finally {
       setLoading(false);
@@ -150,17 +156,14 @@ export function RegisterPage() {
 
   return (
     <AuthLayout>
-      <div>
-        <p className="text-sm font-semibold text-blue-600">Get started</p>
-        <h2 className="mt-2 text-3xl font-black tracking-tight text-slate-950">
-          Create your account
-        </h2>
-        <p className="mt-2 text-sm leading-6 text-slate-500">
-          Verify your email first, then create your Akshar AI account.
-        </p>
-      </div>
+      <AuthHeader
+        icon={UserPlus}
+        eyebrow="Get started"
+        title="Create your account"
+        subtitle="Verify your email first, then create your Akshar AI account."
+      />
 
-      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         <Input
           label="Full name"
           type="text"
@@ -197,7 +200,7 @@ export function RegisterPage() {
                 type="button"
                 onClick={handleVerifyEmail}
                 disabled={sendingOtp || !form.email.trim()}
-                className="shrink-0 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="shrink-0 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-md shadow-blue-600/20 transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {sendingOtp ? "Sending..." : "Verify Email"}
               </button>
@@ -233,21 +236,21 @@ export function RegisterPage() {
           type="submit"
           loading={loading}
           disabled={!emailVerified}
-          className="w-full"
+          className="w-full shadow-lg shadow-blue-600/25"
         >
           {emailVerified ? "Create account" : "Verify email to continue"}
         </Button>
       </form>
 
-      <p className="mt-6 text-center text-sm text-slate-500">
+      <AuthFooter>
         Already have an account?{" "}
         <Link
           to={ROUTES.login}
-          className="font-bold text-blue-600 hover:text-blue-700"
+          className="font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
         >
           Sign in
         </Link>
-      </p>
+      </AuthFooter>
     </AuthLayout>
   );
 }

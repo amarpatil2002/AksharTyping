@@ -10,6 +10,7 @@ import {
   Share2,
   Gauge,
   Target,
+  TrendingDown,
   TrendingUp,
 } from "lucide-react";
 import {
@@ -29,12 +30,9 @@ import {
   RadarChart,
   ReferenceLine,
   ResponsiveContainer,
-  Scatter,
-  ScatterChart,
   Tooltip,
   XAxis,
   YAxis,
-  ZAxis,
 } from "recharts";
 
 import { ROUTES } from "../../../app/config/routes";
@@ -60,11 +58,21 @@ const COLORS = {
   sky: "#2f8cf0",
 };
 
-// Optional per-minute fields. Used only if the analytics API returns them.
+// Extra per-interval fields returned by the analytics API.
 type TimelinePointExtras = {
-  missingWords?: number | null;
-  extraWords?: number | null;
+  startSeconds?: number | null;
+  endSeconds?: number | null;
+  typedWords?: number | null;
+  correctWords?: number | null;
 };
+
+// 0 -> "0", 60.04 -> "1", 90 -> "1.5"
+function formatMinute(seconds: number): string {
+  const value = seconds / 60;
+  return Math.abs(value - Math.round(value)) < 0.05
+    ? String(Math.round(value))
+    : value.toFixed(1);
+}
 
 type TimelineRow = {
   minute: string;
@@ -72,8 +80,10 @@ type TimelineRow = {
   grossWpm: number | null;
   correctWpm: number | null;
   errors: number;
-  missing: number | null;
-  extra: number | null;
+  typed: number | null;
+  correct: number | null;
+  startSeconds: number | null;
+  endSeconds: number | null;
   accuracy: number | null;
 };
 
@@ -130,10 +140,11 @@ export function TypingResultAnalyticsPage() {
   const word = summary?.coreMetrics.word ?? summary?.coreMetrics.hybrid?.word;
   const counts = summary?.summary.words;
   const timeline = analytics?.analytics.speedTimeline ?? [];
+  // Net speed is the correct-words speed. The API's averageWpm is the gross average.
   const speed =
+    word?.correctWpm ??
     analytics?.analytics.averageWpm ??
     analytics?.charts.speedSummary.average ??
-    word?.correctWpm ??
     null;
   const accuracy =
     analytics?.analytics.averageWordAccuracy ??
@@ -161,13 +172,20 @@ export function TypingResultAnalyticsPage() {
       timeline.map((rawPoint: AnalyticsTimelinePoint, index) => {
         const point = rawPoint as AnalyticsTimelinePoint & TimelinePointExtras;
         return {
-          minute: `${point.minute ?? index}m`,
+          // Each point covers one interval, so label it "0–1m", "1–2m"...
+          // The first interval therefore starts at 0 and is never empty.
+          minute:
+            point.startSeconds != null && point.endSeconds != null
+              ? `${formatMinute(point.startSeconds)}–${formatMinute(point.endSeconds)}m`
+              : `${Math.max(0, (point.minute ?? index + 1) - 1)}–${point.minute ?? index + 1}m`,
           minuteValue: point.minute ?? index,
           grossWpm: point.grossWpm ?? null,
           correctWpm: point.correctWpm ?? null,
           errors: point.incorrectWords ?? 0,
-          missing: point.missingWords ?? null,
-          extra: point.extraWords ?? null,
+          typed: point.typedWords ?? null,
+          correct: point.correctWords ?? null,
+          startSeconds: point.startSeconds ?? null,
+          endSeconds: point.endSeconds ?? null,
           accuracy: point.wordAccuracy ?? point.accuracy ?? null,
         };
       }),
@@ -205,47 +223,27 @@ export function TypingResultAnalyticsPage() {
   const accuracyTimeline = timelineRows.filter(
     (point) => point.accuracy != null,
   );
+  const correctSpeeds = timelineRows
+    .map((row) => row.correctWpm ?? row.grossWpm)
+    .filter((value): value is number => value != null);
   const speedComparison = [
-    { name: "Lowest", value: lowestSpeed ?? 0, color: COLORS.amber },
+    {
+      name: "Lowest",
+      value: correctSpeeds.length
+        ? Math.min(...correctSpeeds)
+        : (lowestSpeed ?? 0),
+      color: COLORS.amber,
+    },
     { name: "Average", value: speed ?? 0, color: COLORS.blue },
-    { name: "Highest", value: highestSpeed ?? 0, color: COLORS.green },
+    {
+      name: "Highest",
+      value: correctSpeeds.length
+        ? Math.max(...correctSpeeds)
+        : (highestSpeed ?? 0),
+      color: COLORS.green,
+    },
   ].filter((item) => item.value > 0);
 
-  const ERROR_LANES = [
-    { key: "incorrect", label: "Incorrect", lane: 3, color: COLORS.red },
-    { key: "missing", label: "Missing", lane: 2, color: COLORS.amber },
-    { key: "extra", label: "Extra", lane: 1, color: COLORS.purple },
-  ] as const;
-  const scatterSeries = ERROR_LANES.map((lane) => ({
-    ...lane,
-    data: timelineRows.flatMap((row) => {
-      const count =
-        lane.key === "incorrect"
-          ? row.errors
-          : lane.key === "missing"
-            ? row.missing
-            : row.extra;
-      return count && count > 0
-        ? [{ x: row.minuteValue, y: lane.lane, count, type: lane.label }]
-        : [];
-    }),
-  }));
-  const scatterTotal = scatterSeries.reduce(
-    (sum, series) => sum + series.data.length,
-    0,
-  );
-  const hasMissingExtra = timelineRows.some(
-    (row) => row.missing != null || row.extra != null,
-  );
-  const minuteValues = timelineRows.map((row) => row.minuteValue);
-  const minuteMin = minuteValues.length ? Math.min(...minuteValues) : 0;
-  const minuteMax = minuteValues.length ? Math.max(...minuteValues) : 1;
-  const xMax = Math.max(1, minuteMax);
-  const xStep = xMax > 15 ? Math.ceil(xMax / 15) : 1;
-  const xTicks = Array.from(
-    { length: Math.floor(xMax / xStep) + 1 },
-    (_, i) => i * xStep,
-  );
   const requiredSpeed = summary?.examPolicy.speed?.required ?? null;
   const speedUnit = summary?.examPolicy.speed?.unit ?? "WPM";
   const perMinuteSpeed = timelineRows.map((row) => ({
@@ -286,32 +284,53 @@ export function TypingResultAnalyticsPage() {
         (b.accuracy ?? 101) < (a.accuracy ?? 101) ? b : a,
       )
     : null;
-  const mistakeByMinute = new Map<number, number>();
-  scatterSeries.forEach((series) =>
-    series.data.forEach((point) =>
-      mistakeByMinute.set(
-        point.x,
-        (mistakeByMinute.get(point.x) ?? 0) + point.count,
-      ),
-    ),
-  );
-  const worstMinute =
-    Array.from(mistakeByMinute.entries()).sort((a, b) => b[1] - a[1])[0] ??
-    null;
   const laneTotals = {
     incorrect: counts?.incorrect ?? 0,
     missing: counts?.missing ?? 0,
     extra: counts?.extra ?? 0,
   };
-  const laneName: Record<number, string> = {
-    3: `Incorrect (${laneTotals.incorrect})`,
-    2: `Missing (${laneTotals.missing})`,
-    1: `Extra (${laneTotals.extra})`,
-  };
-  const commonLane = ERROR_LANES.map((lane) => ({
-    label: lane.label,
-    total: laneTotals[lane.key],
-  })).sort((a, b) => b.total - a.total)[0];
+  const speedRows = perMinuteSpeed.filter((row) => row.speedValue != null);
+  const fastest = speedRows.length
+    ? speedRows.reduce((a, b) =>
+        (b.speedValue as number) > (a.speedValue as number) ? b : a,
+      )
+    : null;
+  const slowest = speedRows.length
+    ? speedRows.reduce((a, b) =>
+        (b.speedValue as number) < (a.speedValue as number) ? b : a,
+      )
+    : null;
+  const accuracyDelta =
+    accuracyTimeline.length > 1
+      ? (accuracyTimeline[accuracyTimeline.length - 1].accuracy as number) -
+        (accuracyTimeline[0].accuracy as number)
+      : null;
+  const accuracyTrend =
+    accuracyDelta == null
+      ? null
+      : Math.abs(accuracyDelta) < 2
+        ? "Steady"
+        : accuracyDelta > 0
+          ? "Improving"
+          : "Declining";
+  const volumeRows = timelineRows
+    .filter((row) => row.typed != null || row.correct != null)
+    .map((row) => ({
+      minute: row.minute,
+      correctWords: row.correct ?? Math.max(0, (row.typed ?? 0) - row.errors),
+      incorrectWords: row.errors,
+    }));
+  const funnelRows = counts
+    ? [
+        { name: "Passage words", value: counts.expected, color: "#94a3b8" },
+        { name: "Words typed", value: counts.typed, color: COLORS.sky },
+        { name: "Correct words", value: counts.correct, color: COLORS.green },
+      ]
+    : [];
+  const unfinished =
+    !!counts &&
+    counts.expected > counts.typed &&
+    counts.missing >= 0.8 * (counts.expected - counts.typed);
   const gapRows = [
     { label: "Your net speed", value: speed, color: COLORS.sky },
     {
@@ -352,7 +371,13 @@ export function TypingResultAnalyticsPage() {
       text: "Fixing errors lifts net speed more than typing faster. Slow down slightly and keep accuracy high.",
     });
   }
-  if (laneTotals.missing > 0) {
+  if (unfinished && counts && completion != null) {
+    tips.push({
+      tone: "warn",
+      title: `Reached ${completion.toFixed(0)}% of the passage`,
+      text: `You typed ${counts.typed} of ${counts.expected} words, so ${counts.missing} words were never typed. Typing faster, not slower, is your biggest gain.`,
+    });
+  } else if (laneTotals.missing > 0) {
     tips.push({
       tone: "info",
       title: `${laneTotals.missing} missing words`,
@@ -672,11 +697,8 @@ export function TypingResultAnalyticsPage() {
                       </defs>
                       <CartesianGrid stroke="#eef1f6" vertical={false} />
                       <XAxis
-                        type="number"
-                        dataKey="minuteValue"
-                        domain={[0, xMax]}
-                        ticks={xTicks}
-                        tickFormatter={(value) => `${value}m`}
+                        dataKey="minute"
+                        padding={{ left: 14, right: 14 }}
                         tick={{
                           fontSize: 11,
                           fill: COLORS.text,
@@ -961,7 +983,7 @@ export function TypingResultAnalyticsPage() {
           <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
             <div className="mb-3">
               <h2 className="text-sm font-extrabold text-slate-800">
-                Speed vs target by minute
+                Speed vs target by interval
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
                 {requiredSpeed != null
@@ -1055,10 +1077,10 @@ export function TypingResultAnalyticsPage() {
           <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
             <div className="mb-3">
               <h2 className="text-sm font-extrabold text-slate-800">
-                Accuracy by minute
+                Accuracy by interval
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                How much of your typing was correct in each minute
+                How much of your typing was correct in each interval
               </p>
             </div>
             {accuracyTimeline.length > 1 ? (
@@ -1091,11 +1113,8 @@ export function TypingResultAnalyticsPage() {
                       </defs>
                       <CartesianGrid stroke="#eef1f6" vertical={false} />
                       <XAxis
-                        type="number"
-                        dataKey="minuteValue"
-                        domain={[0, xMax]}
-                        ticks={xTicks}
-                        tickFormatter={(value) => `${value}m`}
+                        dataKey="minute"
+                        padding={{ left: 14, right: 14 }}
                         tick={{ fontSize: 10, fill: COLORS.muted }}
                         axisLine={false}
                         tickLine={false}
@@ -1142,7 +1161,7 @@ export function TypingResultAnalyticsPage() {
                       {bestAccuracy?.accuracy?.toFixed(1)}%
                     </strong>
                     <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
-                      BEST MINUTE · {bestAccuracy?.minute.toUpperCase()}
+                      BEST INTERVAL · {bestAccuracy?.minute}
                     </span>
                   </div>
                   <div className="rounded-lg bg-rose-50/70 px-3 py-2 text-center">
@@ -1150,7 +1169,7 @@ export function TypingResultAnalyticsPage() {
                       {lowestAccuracy?.accuracy?.toFixed(1)}%
                     </strong>
                     <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
-                      LOWEST MINUTE · {lowestAccuracy?.minute.toUpperCase()}
+                      LOWEST INTERVAL · {lowestAccuracy?.minute}
                     </span>
                   </div>
                 </div>
@@ -1288,75 +1307,129 @@ export function TypingResultAnalyticsPage() {
             </ul>
           </section>
 
-          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5 lg:col-span-2">
+          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
             <div className="mb-3">
               <h2 className="text-sm font-extrabold text-slate-800">
-                Mistake timeline
+                Correct and incorrect words by interval
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                Which minutes had incorrect, missing or extra words, and how
-                many. Bigger dots mean more words.
+                Words typed in each interval, split into correct and incorrect
               </p>
             </div>
-            {scatterTotal > 0 ? (
+            {volumeRows.length > 0 ? (
               <>
-                <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <div className="rounded-lg bg-slate-50 px-3 py-2">
-                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
-                      TOTAL MISTAKES
-                    </span>
-                    <strong className="block text-lg font-black text-slate-900">
-                      {totalErrors} words
-                    </strong>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 px-3 py-2">
-                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
-                      WORST MINUTE
-                    </span>
-                    <strong className="block text-lg font-black text-slate-900">
-                      {worstMinute
-                        ? `Minute ${worstMinute[0]} (${worstMinute[1]} words)`
-                        : "—"}
-                    </strong>
-                  </div>
-                  <div className="rounded-lg bg-slate-50 px-3 py-2">
-                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
-                      MOST COMMON
-                    </span>
-                    <strong className="block text-lg font-black text-slate-900">
-                      {commonLane && commonLane.total > 0
-                        ? `${commonLane.label} (${commonLane.total})`
-                        : "—"}
-                    </strong>
-                  </div>
-                </div>
                 <div className="h-[250px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <ScatterChart
-                      margin={{ top: 12, right: 24, left: 4, bottom: 0 }}
+                    <BarChart
+                      data={volumeRows}
+                      margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
                     >
-                      <CartesianGrid
-                        stroke={COLORS.grid}
-                        strokeDasharray="3 4"
-                      />
+                      <CartesianGrid stroke="#eef1f6" vertical={false} />
                       <XAxis
-                        type="number"
-                        dataKey="x"
-                        name="Minute"
-                        domain={[0, xMax + 0.5]}
-                        ticks={xTicks}
-                        allowDecimals={false}
-                        tickFormatter={(value) => `${value}m`}
-                        tick={{ fontSize: 10, fill: COLORS.muted }}
+                        dataKey="minute"
+                        tick={{
+                          fontSize: 11,
+                          fill: COLORS.text,
+                          fontWeight: 700,
+                        }}
                         axisLine={false}
                         tickLine={false}
                       />
                       <YAxis
-                        type="number"
-                        dataKey="y"
-                        domain={[0.5, 3.5]}
-                        ticks={[1, 2, 3]}
-                        tickFormatter={(value) => laneName[value] ?? ""}
+                        tick={{ fontSize: 10, fill: COLORS.muted }}
+                        axisLine={false}
+                        tickLine={false}
+                        allowDecimals={false}
+                      />
+                      <Tooltip
+                        content={<ChartTooltip />}
+                        cursor={{ fill: "#f3f6fb" }}
+                      />
+                      <Bar
+                        dataKey="correctWords"
+                        name="Correct words"
+                        stackId="words"
+                        fill={COLORS.green}
+                        maxBarSize={64}
+                      >
+                        <LabelList
+                          dataKey="correctWords"
+                          position="center"
+                          formatter={(value: unknown) =>
+                            Number(value) > 0 ? String(value) : ""
+                          }
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 800,
+                            fill: "#ffffff",
+                          }}
+                        />
+                      </Bar>
+                      <Bar
+                        dataKey="incorrectWords"
+                        name="Incorrect words"
+                        stackId="words"
+                        fill={COLORS.red}
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={64}
+                      >
+                        <LabelList
+                          dataKey="incorrectWords"
+                          position="center"
+                          formatter={(value: unknown) =>
+                            Number(value) > 0 ? String(value) : ""
+                          }
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 800,
+                            fill: "#ffffff",
+                          }}
+                        />
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-5 text-[11px] font-semibold text-slate-600">
+                  <LegendMark
+                    shape="square"
+                    color={COLORS.green}
+                    label="Correct words"
+                  />
+                  <LegendMark
+                    shape="square"
+                    color={COLORS.red}
+                    label="Incorrect words"
+                  />
+                </div>
+              </>
+            ) : (
+              <ChartEmpty message="Word counts per interval were not returned for this attempt." />
+            )}
+          </section>
+
+          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
+            <div className="mb-3">
+              <h2 className="text-sm font-extrabold text-slate-800">
+                From passage to correct words
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                How many of the passage words you reached and got right
+              </p>
+            </div>
+            {funnelRows.length > 0 ? (
+              <>
+                <div className="h-[170px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={funnelRows}
+                      layout="vertical"
+                      margin={{ top: 4, right: 44, left: 4, bottom: 0 }}
+                    >
+                      <CartesianGrid horizontal={false} stroke="#eef1f6" />
+                      <XAxis type="number" hide />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
                         width={104}
                         tick={{
                           fontSize: 11,
@@ -1366,63 +1439,188 @@ export function TypingResultAnalyticsPage() {
                         axisLine={false}
                         tickLine={false}
                       />
-                      <ZAxis type="number" dataKey="count" range={[170, 620]} />
                       <Tooltip
-                        cursor={{ strokeDasharray: "3 3" }}
-                        content={<ScatterTooltip />}
+                        content={<ChartTooltip />}
+                        cursor={{ fill: "#f3f6fb" }}
                       />
-                      {scatterSeries.map((series) =>
-                        series.data.length ? (
-                          <Scatter
-                            key={series.key}
-                            name={series.label}
-                            data={series.data}
-                            fill={series.color}
-                            fillOpacity={0.88}
-                            stroke="#ffffff"
-                            strokeWidth={2}
-                          >
-                            <LabelList
-                              dataKey="count"
-                              position="center"
-                              style={{
-                                fontSize: 10,
-                                fontWeight: 800,
-                                fill: "#ffffff",
-                              }}
-                            />
-                          </Scatter>
-                        ) : null,
-                      )}
-                    </ScatterChart>
+                      <Bar
+                        dataKey="value"
+                        name="Words"
+                        radius={[0, 8, 8, 0]}
+                        barSize={26}
+                      >
+                        {funnelRows.map((row) => (
+                          <Cell key={row.name} fill={row.color} />
+                        ))}
+                        <LabelList
+                          dataKey="value"
+                          position="right"
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 800,
+                            fill: COLORS.text,
+                          }}
+                        />
+                      </Bar>
+                    </BarChart>
                   </ResponsiveContainer>
                 </div>
-                <div className="mt-2 flex flex-wrap items-center justify-center gap-5 text-[11px] font-semibold text-slate-600">
-                  {ERROR_LANES.map((lane) => (
-                    <LegendMark
-                      key={lane.key}
-                      shape="circle"
-                      color={lane.color}
-                      label={lane.label}
-                    />
+                <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                  {[
+                    {
+                      label: unfinished ? "Never typed" : "Missing",
+                      value: laneTotals.missing,
+                      color: COLORS.amber,
+                    },
+                    {
+                      label: "Incorrect",
+                      value: laneTotals.incorrect,
+                      color: COLORS.red,
+                    },
+                    {
+                      label: "Extra",
+                      value: laneTotals.extra,
+                      color: COLORS.purple,
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-lg bg-slate-50 px-3 py-2"
+                    >
+                      <strong
+                        className="block text-lg font-black"
+                        style={{ color: item.color }}
+                      >
+                        {item.value}
+                      </strong>
+                      <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                        {item.label.toUpperCase()}
+                      </span>
+                    </div>
                   ))}
                 </div>
-                {!hasMissingExtra && (
-                  <p className="mt-2 text-center text-[11px] text-slate-400">
-                    Missing and extra words per minute were not returned for
-                    this attempt, so only incorrect words are plotted. Totals in
-                    the left labels come from the result summary.
+                {completion != null && (
+                  <p className="mt-3 text-center text-xs text-slate-500">
+                    You reached {completion.toFixed(0)}% of the passage.
                   </p>
                 )}
               </>
             ) : (
-              <ChartEmpty
-                message={
-                  totalErrors === 0
-                    ? "No incorrect, missing or extra words were recorded. A clean attempt."
-                    : "Per-minute mistake details were not returned for this attempt."
-                }
-              />
+              <ChartEmpty message="Word totals were not returned for this attempt." />
+            )}
+          </section>
+
+          <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5 lg:col-span-2">
+            <div className="mb-3">
+              <h2 className="text-sm font-extrabold text-slate-800">
+                Interval scorecard
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Speed, accuracy and words for every interval of the test
+              </p>
+            </div>
+            {timelineRows.length > 0 ? (
+              <>
+                <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="rounded-lg bg-emerald-50/70 px-3 py-2">
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                      FASTEST INTERVAL
+                    </span>
+                    <strong className="block text-lg font-black text-emerald-600">
+                      {fastest
+                        ? `${fastest.minute} · ${(fastest.speedValue as number).toFixed(1)} ${speedUnit}`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-rose-50/70 px-3 py-2">
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                      SLOWEST INTERVAL
+                    </span>
+                    <strong className="block text-lg font-black text-rose-600">
+                      {slowest
+                        ? `${slowest.minute} · ${(slowest.speedValue as number).toFixed(1)} ${speedUnit}`
+                        : "—"}
+                    </strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 px-3 py-2">
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-slate-400">
+                      ACCURACY TREND
+                    </span>
+                    <strong className="flex items-center gap-1.5 text-lg font-black text-slate-900">
+                      {accuracyTrend === "Declining" ? (
+                        <TrendingDown size={18} className="text-rose-500" />
+                      ) : (
+                        <TrendingUp size={18} className="text-emerald-500" />
+                      )}
+                      {accuracyTrend ?? "—"}
+                      {accuracyDelta != null && (
+                        <span className="text-xs font-bold text-slate-400">
+                          ({accuracyDelta > 0 ? "+" : ""}
+                          {accuracyDelta.toFixed(1)} points)
+                        </span>
+                      )}
+                    </strong>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[520px] text-left text-sm">
+                    <thead className="text-[11px] uppercase tracking-wide text-slate-400">
+                      <tr>
+                        <th className="py-2 pr-3">Interval</th>
+                        <th className="py-2 pr-3">Speed</th>
+                        <th className="py-2 pr-3">Accuracy</th>
+                        <th className="py-2 pr-3">Correct</th>
+                        <th className="py-2 pr-3">Incorrect</th>
+                        <th className="py-2">Note</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {perMinuteSpeed.map((row) => (
+                        <tr
+                          key={row.minute}
+                          className="border-t border-slate-100"
+                        >
+                          <td className="py-2.5 pr-3 font-bold text-slate-800">
+                            {row.minute}
+                          </td>
+                          <td className="py-2.5 pr-3 font-semibold text-slate-700">
+                            {row.speedValue != null
+                              ? `${row.speedValue.toFixed(1)} ${speedUnit}`
+                              : "—"}
+                          </td>
+                          <td className="py-2.5 pr-3 font-semibold text-slate-700">
+                            {row.accuracy != null
+                              ? `${row.accuracy.toFixed(1)}%`
+                              : "—"}
+                          </td>
+                          <td className="py-2.5 pr-3 font-semibold text-emerald-600">
+                            {row.correct ?? "—"}
+                          </td>
+                          <td className="py-2.5 pr-3 font-semibold text-rose-600">
+                            {row.errors}
+                          </td>
+                          <td className="py-2.5">
+                            {fastest?.minute === row.minute &&
+                              timelineRows.length > 1 && (
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                                  Fastest
+                                </span>
+                              )}
+                            {slowest?.minute === row.minute &&
+                              timelineRows.length > 1 && (
+                                <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                                  Slowest
+                                </span>
+                              )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <ChartEmpty message="Interval data was not returned for this attempt." />
             )}
           </section>
         </section>
@@ -1667,28 +1865,6 @@ function ChartTooltip({
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function ScatterTooltip({
-  active,
-  payload,
-}: {
-  active?: boolean;
-  payload?: ReadonlyArray<TipEntry>;
-}) {
-  const point = payload?.[0]?.payload as
-    | { x: number; count: number; type: string }
-    | undefined;
-  if (!active || !point) return null;
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur">
-      <div className="font-extrabold text-slate-800">Minute {point.x}</div>
-      <div className="mt-0.5 text-slate-600">
-        {point.type} words:{" "}
-        <strong className="text-slate-900">{point.count}</strong>
-      </div>
     </div>
   );
 }

@@ -1,13 +1,18 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { Mail } from "lucide-react";
 import { toast } from "sonner";
 import { ROUTES } from "../../../app/config/routes";
-import { AuthLayout } from "../../../components/layout/AuthLayout";
+import {
+  AuthFooter,
+  AuthHeader,
+  AuthLayout,
+} from "../../../components/layout/AuthLayout";
 import { Button } from "../../../components/ui/Button";
 import { Input } from "../../../components/ui/Input";
-import { getApiErrorMessage } from "../../../shared/api/axios";
 import { useAuth } from "../context/useAuth";
-import { emailSchema, getApiFieldErrors } from "../validation/auth.validation";
+import { emailSchema } from "../validation/auth.validation";
+import { getApiSuccessMessage, parseApiError } from "../../../utils/apiError";
 
 export function ForgotPasswordPage() {
   const { requestOtp } = useAuth();
@@ -33,10 +38,12 @@ export function ForgotPasswordPage() {
     setLoading(true);
 
     try {
-      await requestOtp({
+      const response: unknown = await requestOtp({
         email: validation.data,
         purpose: "password_reset",
       });
+
+      toast.success(getApiSuccessMessage(response, "Verification code sent."));
 
       navigate(ROUTES.verifyOtp, {
         replace: true,
@@ -47,34 +54,34 @@ export function ForgotPasswordPage() {
         },
       });
     } catch (requestError) {
-      const apiFieldErrors = getApiFieldErrors(requestError);
+      const parsed = parseApiError(requestError);
 
-      if (Object.keys(apiFieldErrors).length > 0) {
-        // Backend field validation → inline only
-        if (apiFieldErrors.email) {
-          setFieldError(apiFieldErrors.email);
+      if (Object.keys(parsed.fieldErrors).length > 0) {
+        // Backend field validation → inline under the field
+        if (parsed.fieldErrors.email) {
+          setFieldError(parsed.fieldErrors.email);
+        } else {
+          toast.error(parsed.message);
         }
       } else {
-        // Backend/general error → Sonner only
-        toast.error(getApiErrorMessage(requestError));
+        // General API message → red toast (top-right)
+        toast.error(parsed.message);
       }
     } finally {
       setLoading(false);
     }
   }
+
   return (
     <AuthLayout>
-      <div>
-        <p className="text-sm font-semibold text-blue-600">Account recovery</p>
-        <h2 className="mt-2 text-3xl font-black tracking-tight text-slate-950">
-          Reset your password
-        </h2>
-        <p className="mt-2 text-sm leading-6 text-slate-500">
-          We'll send a verification code to your registered email.
-        </p>
-      </div>
+      <AuthHeader
+        icon={Mail}
+        eyebrow="Account recovery"
+        title="Reset your password"
+        subtitle="We'll send a verification code to your registered email."
+      />
 
-      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         <Input
           label="Email address"
           type="email"
@@ -88,20 +95,24 @@ export function ForgotPasswordPage() {
           error={fieldError}
           required
         />
-        <Button type="submit" loading={loading} className="w-full">
+        <Button
+          type="submit"
+          loading={loading}
+          className="w-full shadow-lg shadow-blue-600/25"
+        >
           Send verification code
         </Button>
       </form>
 
-      <p className="mt-6 text-center text-sm text-slate-500">
+      <AuthFooter>
         Remember your password?{" "}
         <Link
           to={ROUTES.login}
-          className="font-bold text-blue-600 hover:text-blue-700"
+          className="font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
         >
           Back to sign in
         </Link>
-      </p>
+      </AuthFooter>
     </AuthLayout>
   );
 }

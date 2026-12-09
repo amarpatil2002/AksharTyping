@@ -116,6 +116,75 @@ function getLanguageConfig(language) {
   return languageConfig;
 }
 
+function getElapsedSeconds(value) {
+  if (Number.isFinite(value)) {
+    return value;
+  }
+
+  if (Number.isFinite(value?.elapsedSeconds)) {
+    return value.elapsedSeconds;
+  }
+
+  if (Number.isFinite(value?.elapsedMs)) {
+    return value.elapsedMs / 1000;
+  }
+
+  return null;
+}
+
+function normalizePerformanceTimeline(performanceTimeline) {
+  if (performanceTimeline === null || performanceTimeline === undefined) {
+    return null;
+  }
+
+  if (!Array.isArray(performanceTimeline)) {
+    throw new TypeError("performanceTimeline must be an array");
+  }
+
+  return performanceTimeline.map((snapshot) => {
+    const elapsedSeconds = getElapsedSeconds(snapshot);
+
+    if (
+      !snapshot ||
+      typeof snapshot !== "object" ||
+      !Number.isFinite(elapsedSeconds) ||
+      elapsedSeconds <= 0 ||
+      typeof snapshot.typedText !== "string"
+    ) {
+      throw new TypeError("Invalid performance timeline snapshot");
+    }
+
+    return {
+      // WORD consumes elapsedMs; CHARACTER and HYBRID consume elapsedSeconds.
+      elapsedMs: elapsedSeconds * 1000,
+      elapsedSeconds,
+      typedText: snapshot.typedText,
+    };
+  });
+}
+
+function getLatestInputElapsed(performanceTimeline, inputEvents) {
+  let latestElapsedSeconds = null;
+
+  for (const entries of [performanceTimeline, inputEvents]) {
+    if (!Array.isArray(entries)) continue;
+
+    for (const entry of entries) {
+      const elapsedSeconds = getElapsedSeconds(entry);
+
+      if (
+        Number.isFinite(elapsedSeconds) &&
+        elapsedSeconds >= 0 &&
+        (latestElapsedSeconds === null || elapsedSeconds > latestElapsedSeconds)
+      ) {
+        latestElapsedSeconds = elapsedSeconds;
+      }
+    }
+  }
+
+  return latestElapsedSeconds;
+}
+
 /**
  * =========================================================
  * CORE RESULT
@@ -183,48 +252,108 @@ function calculateCoreResultByType({
   expectedText,
   typedText,
   elapsedSeconds,
-  performanceTimeline = null,
+  performanceTimeline = [],
+  inputEvents = [],
   options = {},
 }) {
+  // -------------------------------------------------------
+  // VALIDATE INPUT
+  // -------------------------------------------------------
+
   if (typeof examCode !== "string" || !examCode.trim()) {
     throw new TypeError("examCode is required");
   }
 
-  /**
-   * Resolve exam configuration through examCode.
-   */
-  const examConfig = getExamConfig(examCode);
+  if (typeof expectedText !== "string") {
+    throw new TypeError("expectedText must be a string");
+  }
 
-  /**
-   * The engine configuration must agree
-   * with the active exam record.
-   */
+  if (typeof typedText !== "string") {
+    throw new TypeError("typedText must be a string");
+  }
+
+  if (!Array.isArray(inputEvents)) {
+    throw new TypeError("inputEvents must be an array");
+  }
+
+  if (!Array.isArray(performanceTimeline) && performanceTimeline !== null) {
+    throw new TypeError("performanceTimeline must be an array or null");
+  }
+
+  // -------------------------------------------------------
+  // RESOLVE EXAM CONFIGURATION
+  // -------------------------------------------------------
+
+  const normalizedExamCode = examCode.trim();
+  const examConfig = getExamConfig(normalizedExamCode);
   const configuredExamType = examConfig.examType;
 
   if (configuredExamType && examType && configuredExamType !== examType) {
     throw new Error(
-      `Exam type ${examType} does not match exam ${examCode} configuration ${configuredExamType}`,
+      `Exam type ${examType} does not match exam ${normalizedExamCode} configuration ${configuredExamType}`,
     );
   }
 
   const effectiveExamType = configuredExamType || examType;
 
   if (!effectiveExamType) {
-    throw new TypeError(`Exam type is not configured for exam ${examCode}`);
+    throw new TypeError(
+      `Exam type is not configured for exam ${normalizedExamCode}`,
+    );
   }
 
-  /**
-   * =======================================================
-   * COUNTING CONFIGURATION
-   * =======================================================
-   */
+  if (!["WORD", "CHARACTER", "HYBRID"].includes(effectiveExamType)) {
+    throw new TypeError(`Unsupported exam type: ${effectiveExamType}`);
+  }
+
+  // -------------------------------------------------------
+  // NORMALIZE PERFORMANCE TIMELINE
+  // -------------------------------------------------------
+
+  const normalizedPerformanceTimeline =
+    normalizePerformanceTimeline(performanceTimeline) ?? [];
+
+  // -------------------------------------------------------
+  // ELAPSED TIME
+  // -------------------------------------------------------
+
+  const effectiveElapsedSeconds =
+    Number.isFinite(elapsedSeconds) && elapsedSeconds > 0
+      ? elapsedSeconds
+      : (getLatestInputElapsed(normalizedPerformanceTimeline, inputEvents) ??
+        0);
+
+  if (
+    !Number.isFinite(effectiveElapsedSeconds) ||
+    effectiveElapsedSeconds < 0
+  ) {
+    throw new TypeError("Invalid elapsedSeconds");
+  }
+
+  // -------------------------------------------------------
+  // COMMON INPUT FOR ALL CORE ENGINES
+  // -------------------------------------------------------
+
+  const commonInput = {
+    expectedText,
+    typedText,
+    elapsedSeconds: effectiveElapsedSeconds,
+
+    // Cumulative snapshots use elapsedSeconds.
+    performanceTimeline: normalizedPerformanceTimeline,
+
+    // Frontend event timestamps remain elapsedMs.
+    // Browser offsets remain UTF-16 offsets.
+    inputEvents,
+  };
+
+  // -------------------------------------------------------
+  // COUNTING CONFIGURATION
+  // -------------------------------------------------------
 
   const configuredCounting = examConfig.counting || {};
-
   const configuredWordCounting = examConfig.wordCounting || {};
-
   const configuredCharacterCounting = examConfig.characterCounting || {};
-
   const configuredHybridCounting = examConfig.hybridCounting || {};
 
   const effectiveOptions = {
@@ -232,11 +361,9 @@ function calculateCoreResultByType({
     ...options,
   };
 
-  /**
-   * =======================================================
-   * LANGUAGE CONFIGURATION
-   * =======================================================
-   */
+  // -------------------------------------------------------
+  // LANGUAGE CONFIGURATION
+  // -------------------------------------------------------
 
   const languageConfig = getLanguageConfig(language || examConfig.language);
 
@@ -244,98 +371,83 @@ function calculateCoreResultByType({
     effectiveOptions.locale = languageConfig.code;
   }
 
-  const input = {
-    expectedText,
-    typedText,
-    elapsedSeconds,
-    performanceTimeline,
+  // -------------------------------------------------------
+  // WORD ENGINE OPTIONS
+  // -------------------------------------------------------
+
+  const wordOptions = {
+    ...configuredWordCounting,
+    ...effectiveOptions,
   };
 
-  /**
-   * =======================================================
-   * WORD CORE ENGINE
-   * =======================================================
-   */
+  // -------------------------------------------------------
+  // CHARACTER ENGINE OPTIONS
+  // -------------------------------------------------------
+
+  const characterOptions = {
+    ...configuredCharacterCounting,
+    ...effectiveOptions,
+  };
+
+  // -------------------------------------------------------
+  // HYBRID ENGINE OPTIONS
+  // -------------------------------------------------------
+
+  const hybridOptions = {
+    ...configuredHybridCounting,
+    ...effectiveOptions,
+  };
+
+  const hybridWordOptions = {
+    ...configuredWordCounting,
+    ...hybridOptions,
+  };
+
+  const hybridCharacterOptions = {
+    ...configuredCharacterCounting,
+    ...hybridOptions,
+  };
 
   if (effectiveExamType === "WORD") {
-    const wordOptions = {
-      ...configuredWordCounting,
-      ...effectiveOptions,
-    };
-
     const wordResult = calculateWordResult({
-      ...input,
+      ...commonInput,
       options: wordOptions,
+    });
+    const characterResult = calculateCharacterResult({
+      ...commonInput,
+      options: characterOptions,
     });
 
     return {
       word: wordResult,
-
-      character: null,
-
+      character: characterResult,
       hybrid: null,
     };
   }
 
-  /**
-   * =======================================================
-   * CHARACTER CORE ENGINE
-   * =======================================================
-   */
-
   if (effectiveExamType === "CHARACTER") {
-    const characterOptions = {
-      ...configuredCharacterCounting,
-      ...effectiveOptions,
-    };
-
     const characterResult = calculateCharacterResult({
-      ...input,
+      ...commonInput,
       options: characterOptions,
     });
 
     return {
       word: null,
-
       character: characterResult,
-
       hybrid: null,
     };
   }
 
-  /**
-   * =======================================================
-   * HYBRID CORE ENGINE
-   * =======================================================
-   */
-
   if (effectiveExamType === "HYBRID") {
-    const hybridOptions = {
-      ...configuredHybridCounting,
-      ...effectiveOptions,
-    };
-
-    const wordOptions = {
-      ...configuredWordCounting,
-      ...hybridOptions,
-    };
-
-    const characterOptions = {
-      ...configuredCharacterCounting,
-      ...hybridOptions,
-    };
-
     const hybridResult = calculateHybridResult({
-      ...input,
-      wordOptions,
-      characterOptions,
+      ...commonInput,
+      wordOptions: hybridWordOptions,
+      characterOptions: hybridCharacterOptions,
     });
 
     return {
       word: hybridResult.word ?? null,
-
       character: hybridResult.character ?? null,
-
       hybrid: hybridResult,
     };
   }

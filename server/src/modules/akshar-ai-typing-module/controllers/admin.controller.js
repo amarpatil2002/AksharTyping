@@ -15,18 +15,22 @@ function validateEngineData(examData) {
   }
 
   const engine = getExamConfig(examData.code);
-  if (engine.language !== examData.language) {
+
+  if (engine.language !== examData.textMetadata?.language) {
     return `Exam language must be ${engine.language} for this engine.`;
   }
+
   if (engine.examType !== examData.examType) {
     return `Exam type must be ${engine.examType} for this engine.`;
   }
+
   if (
     engine.durationSeconds &&
     engine.durationSeconds !== examData.durationSeconds
   ) {
     return `Exam duration must be ${engine.durationSeconds} seconds for this engine.`;
   }
+
   return null;
 }
 
@@ -45,12 +49,17 @@ export async function createExam(req, res) {
 /**
  * List all typing exams.
  */
-export async function listExams(_req, res) {
-  const exams = await TypingExam.find({})
-    .sort({ createdAt: -1, _id: -1 })
-    .lean();
 
-  return ok(res, exams);
+export async function listExams(req, res) {
+  const { page, limit } = req.validatedQuery;
+
+  const result = await paginate(TypingExam, {
+    page,
+    limit,
+    sort: { createdAt: -1, _id: -1 },
+  });
+
+  return ok(res, result);
 }
 
 /**
@@ -71,23 +80,42 @@ export async function getExam(req, res) {
 /**
  * Update a typing exam.
  */
+
 export async function updateExam(req, res) {
   const { examId } = req.validatedParams;
 
   const currentExam = await TypingExam.findById(examId).lean();
-  if (!currentExam) return fail(res, 404, "Exam not found");
 
-  const engineError = validateEngineData({
+  if (!currentExam) {
+    return fail(res, 404, "Exam not found");
+  }
+
+  const updatedExamData = {
     ...currentExam,
     ...req.validatedBody,
-  });
-  if (engineError) return fail(res, 422, engineError);
+    textMetadata: req.validatedBody.textMetadata
+      ? {
+          ...currentExam.textMetadata,
+          ...req.validatedBody.textMetadata,
+        }
+      : currentExam.textMetadata,
+  };
+
+  const engineError = validateEngineData(updatedExamData);
+
+  if (engineError) {
+    return fail(res, 422, engineError);
+  }
+
+  const updateData = { ...req.validatedBody };
+
+  if (req.validatedBody.textMetadata) {
+    updateData.textMetadata = updatedExamData.textMetadata;
+  }
 
   const exam = await TypingExam.findByIdAndUpdate(
     examId,
-    {
-      $set: req.validatedBody,
-    },
+    { $set: updateData },
     {
       new: true,
       runValidators: true,

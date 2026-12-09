@@ -9,7 +9,6 @@ import {
   refreshToken,
   login,
   register,
-  getProfile,
 } from "./auth.controller.js";
 
 import {
@@ -71,8 +70,6 @@ router.post(
   validateRequest(changePasswordSchema),
   changePassword,
 );
-
-router.get("/profile", verifyToken, getProfile);
 
 // Google OAuth routes can be added here later.
 

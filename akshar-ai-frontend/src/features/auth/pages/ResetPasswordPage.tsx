@@ -1,29 +1,30 @@
 import { useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { KeyRound, LinkIcon } from "lucide-react";
 import { toast } from "sonner";
 import { ROUTES } from "../../../app/config/routes";
-import { AuthLayout } from "../../../components/layout/AuthLayout";
+import {
+  AuthFooter,
+  AuthHeader,
+  AuthLayout,
+} from "../../../components/layout/AuthLayout";
 import { Button } from "../../../components/ui/Button";
 import { Input } from "../../../components/ui/Input";
-import { getApiErrorMessage } from "../../../shared/api/axios";
 import { useAuth } from "../context/useAuth";
 import {
-  getApiFieldErrors,
   getZodFieldErrors,
   resetPasswordSchema,
 } from "../validation/auth.validation";
-
-interface ResetPasswordLocationState {
-  resetToken?: string;
-  email?: string;
-}
+import { getApiSuccessMessage, parseApiError } from "../../../utils/apiError";
 
 export function ResetPasswordPage() {
   const { resetPassword } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
-  const state = location.state as ResetPasswordLocationState | null;
-  const [resetToken, setResetToken] = useState(state?.resetToken ?? "");
+
+  // The reset token travels in the URL: /reset-password?token=...
+  const [searchParams] = useSearchParams();
+  const resetToken = searchParams.get("token")?.trim() ?? "";
+
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -41,66 +42,105 @@ export function ResetPasswordPage() {
 
     // Frontend validation → inline only
     if (!validation.success) {
-      setFieldErrors(getZodFieldErrors(validation.error));
+      const errors = getZodFieldErrors(validation.error);
+
+      // The token has no input, so a token error must not fail silently.
+      if (errors.resetToken) {
+        toast.error("This reset link is invalid. Please request a new one.");
+      }
+
+      setFieldErrors(errors);
       return;
     }
 
     setLoading(true);
 
     try {
-      await resetPassword({
+      const response: unknown = await resetPassword({
         resetToken: validation.data.resetToken,
         newPassword: validation.data.newPassword,
       });
 
-      navigate(ROUTES.login, {
-        replace: true,
-        state: {
-          message: "Password reset successfully. Please sign in.",
-        },
-      });
-    } catch (requestError) {
-      const apiFieldErrors = getApiFieldErrors(requestError);
+      toast.success(
+        getApiSuccessMessage(
+          response,
+          "Password reset successfully. Please sign in.",
+        ),
+      );
 
-      if (Object.keys(apiFieldErrors).length > 0) {
-        // Backend field validation → inline only
-        setFieldErrors(apiFieldErrors);
+      // replace: true also removes the token from the URL / history
+      navigate(ROUTES.login, { replace: true });
+    } catch (requestError) {
+      const parsed = parseApiError(requestError);
+
+      if (Object.keys(parsed.fieldErrors).length > 0) {
+        // Backend field validation → inline under the field
+        const { resetToken: tokenError, ...rest } = parsed.fieldErrors;
+        setFieldErrors(rest);
+
+        if (tokenError) toast.error(tokenError);
       } else {
-        // Backend/general/server/network error → Sonner only
-        toast.error(getApiErrorMessage(requestError));
+        // General API message → red toast (top-right)
+        toast.error(parsed.message);
       }
     } finally {
       setLoading(false);
     }
   }
 
+  // ------------------------------------------------
+  // No token in the URL → nothing to reset
+  // ------------------------------------------------
+
+  if (!resetToken) {
+    return (
+      <AuthLayout>
+        <AuthHeader
+          icon={LinkIcon}
+          eyebrow="Password recovery"
+          title="Invalid reset link"
+          subtitle="This link is missing its reset token or has expired. Request a new one to continue."
+        />
+
+        <Link
+          to={ROUTES.forgotPassword}
+          className="mt-6 flex w-full items-center justify-center rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/25 transition hover:bg-blue-700"
+        >
+          Request a new link
+        </Link>
+
+        <AuthFooter>
+          <Link
+            to={ROUTES.login}
+            className="font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
+          >
+            Back to sign in
+          </Link>
+        </AuthFooter>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout>
-      <div>
-        <p className="text-sm font-semibold text-blue-600">Password recovery</p>
-        <h2 className="mt-2 text-3xl font-black tracking-tight text-slate-950">
-          Create a new password
-        </h2>
-        <p className="mt-2 text-sm leading-6 text-slate-500">
-          Use your verified reset token to secure your account.
-        </p>
-      </div>
+      <AuthHeader
+        icon={KeyRound}
+        eyebrow="Password recovery"
+        title="Create a new password"
+        subtitle="Choose a strong password to secure your account."
+      />
 
-      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
-        <Input
-          label="Reset token"
-          type="text"
-          value={resetToken}
-          onChange={(event) => setResetToken(event.target.value)}
-          error={fieldErrors.resetToken}
-          required
-        />
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         <Input
           label="New password"
           type="password"
           autoComplete="new-password"
+          placeholder="At least 8 characters"
           value={newPassword}
-          onChange={(event) => setNewPassword(event.target.value)}
+          onChange={(event) => {
+            setNewPassword(event.target.value);
+            setFieldErrors((current) => ({ ...current, newPassword: "" }));
+          }}
           error={fieldErrors.newPassword}
           minLength={8}
           required
@@ -109,25 +149,33 @@ export function ResetPasswordPage() {
           label="Confirm new password"
           type="password"
           autoComplete="new-password"
+          placeholder="Re-enter your new password"
           value={confirmPassword}
-          onChange={(event) => setConfirmPassword(event.target.value)}
+          onChange={(event) => {
+            setConfirmPassword(event.target.value);
+            setFieldErrors((current) => ({ ...current, confirmPassword: "" }));
+          }}
           error={fieldErrors.confirmPassword}
           minLength={8}
           required
         />
-        <Button type="submit" loading={loading} className="w-full">
+        <Button
+          type="submit"
+          loading={loading}
+          className="w-full shadow-lg shadow-blue-600/25"
+        >
           Reset password
         </Button>
       </form>
 
-      <p className="mt-6 text-center text-sm text-slate-500">
+      <AuthFooter>
         <Link
           to={ROUTES.login}
-          className="font-bold text-blue-600 hover:text-blue-700"
+          className="font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
         >
           Back to sign in
         </Link>
-      </p>
+      </AuthFooter>
     </AuthLayout>
   );
 }

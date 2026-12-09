@@ -5,6 +5,15 @@ export const ROUTES = Object.freeze({
 
   home: "/",
 
+  // ==========================================
+  // PROFILE ROUTES
+  // ==========================================
+  profile: "/profile",
+
+  // ==========================================
+  // TYPING EXAM ROUTES
+  // ==========================================
+
   typingExams: "/typing-exams",
   typingExamPattern: "/typing-exams/:examId",
   typingExamPassages: "/typing-exams/:examId/passages",
@@ -31,7 +40,6 @@ export const ROUTES = Object.freeze({
   // ==========================================
 
   dashboard: "/dashboard",
-  myAttempts: "/my-attempts",
   results: "/results",
   settings: "/settings",
 

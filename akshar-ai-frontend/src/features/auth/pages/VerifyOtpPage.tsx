@@ -1,17 +1,26 @@
 import { useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import {
+  createSearchParams,
+  Link,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
+import { MailCheck } from "lucide-react";
 import { toast } from "sonner";
 import { ROUTES } from "../../../app/config/routes";
-import { AuthLayout } from "../../../components/layout/AuthLayout";
+import {
+  AuthFooter,
+  AuthHeader,
+  AuthLayout,
+} from "../../../components/layout/AuthLayout";
 import { Button } from "../../../components/ui/Button";
 import { Input } from "../../../components/ui/Input";
-import { getApiErrorMessage } from "../../../shared/api/axios";
 import { useAuth } from "../context/useAuth";
 import {
-  getApiFieldErrors,
   getZodFieldErrors,
   verifyOtpSchema,
 } from "../validation/auth.validation";
+import { getApiSuccessMessage, parseApiError } from "../../../utils/apiError";
 import type { OtpPurpose } from "../types/auth.types";
 
 interface VerifyOtpLocationState {
@@ -35,13 +44,11 @@ export function VerifyOtpPage() {
   );
   const [otp, setOtp] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    setError("");
     setFieldErrors({});
 
     const validation = verifyOtpSchema.safeParse({
@@ -60,6 +67,7 @@ export function VerifyOtpPage() {
 
     try {
       const result = await verifyOtp(validation.data);
+      toast.success(getApiSuccessMessage(result, "Verification successful."));
 
       if (purpose === "verify_email") {
         sessionStorage.setItem(VERIFIED_EMAIL_KEY, validation.data.email);
@@ -80,29 +88,27 @@ export function VerifyOtpPage() {
 
       if (!resetToken) {
         const message = "Password reset token was not received.";
-        setError(message);
         toast.error(message);
         return;
       }
 
-      navigate(ROUTES.resetPassword, {
-        replace: true,
-        state: {
-          resetToken,
-          email: validation.data.email,
+      // Token goes in the URL: /reset-password?token=...
+      navigate(
+        {
+          pathname: ROUTES.resetPassword,
+          search: createSearchParams({ token: resetToken }).toString(),
         },
-      });
+        { replace: true },
+      );
     } catch (requestError) {
-      const apiFieldErrors = getApiFieldErrors(requestError);
+      const parsed = parseApiError(requestError);
 
-      if (Object.keys(apiFieldErrors).length > 0) {
-        // Backend field validation → inline only
-        setFieldErrors(apiFieldErrors);
+      if (Object.keys(parsed.fieldErrors).length > 0) {
+        // Backend field validation → inline under the field
+        setFieldErrors(parsed.fieldErrors);
       } else {
-        // Backend/general/server/network error → Sonner only
-        const errorMessage = getApiErrorMessage(requestError);
-        setError(errorMessage);
-        toast.error(errorMessage);
+        // General API message → red toast (top-right)
+        toast.error(parsed.message);
       }
     } finally {
       setLoading(false);
@@ -123,21 +129,22 @@ export function VerifyOtpPage() {
     setResending(true);
 
     try {
-      await requestOtp({
+      const response: unknown = await requestOtp({
         email: validation.data,
         purpose,
       });
+      toast.success(getApiSuccessMessage(response, "Verification code sent."));
 
       setOtp("");
     } catch (requestError) {
-      const apiFieldErrors = getApiFieldErrors(requestError);
+      const parsed = parseApiError(requestError);
 
-      if (Object.keys(apiFieldErrors).length > 0) {
-        // Backend field validation → inline only
-        setFieldErrors(apiFieldErrors);
+      if (Object.keys(parsed.fieldErrors).length > 0) {
+        // Backend field validation → inline under the field
+        setFieldErrors(parsed.fieldErrors);
       } else {
-        // Backend/general/server/network error → Sonner only
-        toast.error(getApiErrorMessage(requestError));
+        // General API message → red toast (top-right)
+        toast.error(parsed.message);
       }
     } finally {
       setResending(false);
@@ -146,27 +153,18 @@ export function VerifyOtpPage() {
 
   return (
     <AuthLayout>
-      <div>
-        <p className="text-sm font-semibold text-blue-600">
-          {purpose === "password_reset"
+      <AuthHeader
+        icon={MailCheck}
+        eyebrow={
+          purpose === "password_reset"
             ? "Password recovery"
-            : "Email verification"}
-        </p>
-        <h2 className="mt-2 text-3xl font-black tracking-tight text-slate-950">
-          Verify your OTP
-        </h2>
-        <p className="mt-2 text-sm leading-6 text-slate-500">
-          Enter the verification code sent to your email address.
-        </p>
-      </div>
+            : "Email verification"
+        }
+        title="Verify your OTP"
+        subtitle="Enter the verification code sent to your email address."
+      />
 
-      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
-        {error && (
-          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
-            {error}
-          </div>
-        )}
-
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         <Input
           label="Email address"
           type="email"
@@ -176,7 +174,7 @@ export function VerifyOtpPage() {
             setEmail(event.target.value);
             setFieldErrors((current) => ({ ...current, email: "" }));
           }}
-          disabled={purpose === "verify_email"}
+          disabled={true}
           error={fieldErrors.email}
           required
         />
@@ -200,7 +198,7 @@ export function VerifyOtpPage() {
           type="submit"
           loading={loading}
           disabled={otp.length !== 6}
-          className="w-full"
+          className="w-full shadow-lg shadow-blue-600/25"
         >
           Verify code
         </Button>
@@ -210,21 +208,21 @@ export function VerifyOtpPage() {
         type="button"
         onClick={handleResend}
         disabled={resending}
-        className="mt-5 w-full text-center text-sm font-bold text-blue-600 hover:text-blue-700 disabled:opacity-50"
+        className="mt-4 w-full text-center text-sm font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4 disabled:opacity-50"
       >
         {resending ? "Sending..." : "Resend OTP"}
       </button>
 
-      <p className="mt-6 text-center text-sm text-slate-500">
+      <AuthFooter>
         <Link
           to={
             purpose === "verify_email" ? ROUTES.register : ROUTES.forgotPassword
           }
-          className="font-bold text-blue-600 hover:text-blue-700"
+          className="font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
         >
           Go back
         </Link>
-      </p>
+      </AuthFooter>
     </AuthLayout>
   );
 }
