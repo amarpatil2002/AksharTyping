@@ -436,6 +436,7 @@ const wordResultSchema = new Schema(
     timestamps: true,
     versionKey: false,
     strict: true,
+    suppressReservedKeysWarning: true,
   },
 );
 

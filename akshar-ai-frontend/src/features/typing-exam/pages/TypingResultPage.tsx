@@ -21,7 +21,12 @@ import { ROUTES } from "../../../app/config/routes";
 import { getApiErrorMessage } from "../../../shared/api/axios";
 import { typingExamApi } from "../services/typingExamApi";
 import type {
+  CountSet,
+  DetailErrorType,
+  MetricKind,
   SubmitResult,
+  TextPosition,
+  TypingResultDetailRecord,
   TypingResultSummary,
 } from "../types/typingExam.types";
 import { formatDuration } from "../utils/format";
@@ -35,14 +40,9 @@ type NavigationState = {
   idempotent?: boolean;
 };
 
-type DetailType = "incorrect" | "missing" | "extra";
-type DetailRecord = {
-  unit?: string;
-  type: DetailType;
-  index: number;
-  expected: string | null;
-  typed: string | null;
-};
+type DetailType = DetailErrorType;
+type DetailRecord = TypingResultDetailRecord;
+const ROW_STEP = 200;
 type AttemptTextResponse = {
   originalText?: string;
   typedText?: string;
@@ -218,6 +218,8 @@ export function TypingResultPage() {
     readStoredAttemptText(attemptId),
   );
   const [passageFallback, setPassageFallback] = useState("");
+  const [reviewMetric, setReviewMetric] = useState<MetricKind | null>(null);
+  const [rowLimit, setRowLimit] = useState(ROW_STEP);
 
   // Keep the passage and typed text for this attempt, so the result still
   // shows them when it is opened again without navigation state.
@@ -316,8 +318,33 @@ export function TypingResultPage() {
   const qualification = result?.qualification ?? summary?.qualification;
   const speed = result?.speed ?? summary?.examPolicy.speed;
   const marks = result?.marks ?? summary?.examPolicy.marks;
-  const core = summary?.coreMetrics.word ?? summary?.coreMetrics.hybrid?.word;
-  const counts = summary?.summary.words;
+  const wordCore =
+    summary?.coreMetrics.word ?? summary?.coreMetrics.hybrid?.word ?? null;
+  const charCore =
+    summary?.coreMetrics.character ??
+    summary?.coreMetrics.hybrid?.character ??
+    null;
+  const hasWord = !!wordCore;
+  const hasChar = !!charCore;
+  // WORD exam opens in words, CHARACTER exam opens in characters.
+  const metric: MetricKind =
+    reviewMetric === "character" && hasChar
+      ? "character"
+      : reviewMetric === "word" && hasWord
+        ? "word"
+        : hasWord || !hasChar
+          ? "word"
+          : "character";
+  const isChar = metric === "character";
+  const noun = isChar ? "characters" : "words";
+  const Noun = isChar ? "Characters" : "Words";
+  const speedUnitShort = isChar ? "CPM" : "WPM";
+  const core = isChar ? charCore : wordCore;
+  const counts: CountSet | null | undefined = isChar
+    ? summary?.summary.characters
+    : summary?.summary.words;
+  const netSpeed = isChar ? charCore?.correctCpm : wordCore?.correctWpm;
+  const grossSpeed = isChar ? charCore?.grossCpm : wordCore?.grossWpm;
   const passed = qualification?.passed ?? null;
   const examName = state.examName ?? summary?.exam.name ?? "Typing Examination";
   const passageTitle =
@@ -359,17 +386,26 @@ export function TypingResultPage() {
       active = false;
     };
   }, [expectedText, loading, examId, passageTitleForLookup]);
+  // The details API returns WORD and CHARACTER records together.
+  const unitName = isChar ? "CHARACTER" : "WORD";
+  const byUnit = (list: DetailRecord[]) =>
+    list.filter((record) => (record.unit ?? "WORD") === unitName);
+  const unitDetails: DetailCollection = {
+    incorrect: byUnit(details.incorrect),
+    missing: byUnit(details.missing),
+    extra: byUnit(details.extra),
+  };
   const detailCounts = {
-    incorrect: details.incorrect.length,
-    missing: details.missing.length,
-    extra: details.extra.length,
+    incorrect: unitDetails.incorrect.length,
+    missing: unitDetails.missing.length,
+    extra: unitDetails.extra.length,
   };
   const hasDetailRecords =
     detailCounts.incorrect + detailCounts.missing + detailCounts.extra > 0;
   const visibleErrorRecords = (
     activeErrorType === "all"
-      ? [...details.incorrect, ...details.missing, ...details.extra]
-      : details[activeErrorType]
+      ? [...unitDetails.incorrect, ...unitDetails.missing, ...unitDetails.extra]
+      : unitDetails[activeErrorType]
   ).sort((a, b) => a.index - b.index);
 
   const totalErrors = counts
@@ -380,7 +416,9 @@ export function TypingResultPage() {
   const completion = expectedWords
     ? Math.min(100, (typedWords / expectedWords) * 100)
     : null;
-  const errorRate = expectedWords ? (totalErrors / expectedWords) * 100 : null;
+  // Same rule as the server: errors / the larger of expected and typed.
+  const errorBase = Math.max(expectedWords, typedWords);
+  const errorRate = errorBase ? (totalErrors / errorBase) * 100 : null;
   const speedProgress =
     speed?.value != null && speed?.required
       ? Math.min(100, (speed.value / speed.required) * 100)
@@ -394,9 +432,9 @@ export function TypingResultPage() {
   const wordPartsTotal = wordParts.reduce((sum, part) => sum + part.value, 0);
 
   const allRecords = [
-    ...details.incorrect,
-    ...details.missing,
-    ...details.extra,
+    ...unitDetails.incorrect,
+    ...unitDetails.missing,
+    ...unitDetails.extra,
   ];
   const HEAT_SEGMENTS = 24;
   const heatBase = Math.max(
@@ -446,24 +484,24 @@ export function TypingResultPage() {
   if (totalErrors === 0) {
     insights.push({
       tone: "good",
-      text: "No word errors were recorded. Excellent control.",
+      text: `No ${isChar ? "character" : "word"} errors were recorded. Excellent control.`,
     });
   } else {
     const biggest = [
       {
         key: "incorrect",
         n: detailCounts.incorrect || counts?.incorrect || 0,
-        text: "Incorrect words are your main issue. Slow down slightly and check each word.",
+        text: `Incorrect ${noun} are your main issue. Slow down slightly and check each ${isChar ? "character" : "word"}.`,
       },
       {
         key: "missing",
         n: detailCounts.missing || counts?.missing || 0,
-        text: "Missing words are your main issue. Read one phrase ahead so no word is skipped.",
+        text: `Missing ${noun} are your main issue. Read one phrase ahead so nothing is skipped.`,
       },
       {
         key: "extra",
         n: detailCounts.extra || counts?.extra || 0,
-        text: "Extra words are your main issue. Avoid repeated or double key presses.",
+        text: `Extra ${noun} are your main issue. Avoid repeated or double key presses.`,
       },
     ].sort((a, b) => b.n - a.n)[0];
     insights.push({ tone: "warn", text: biggest.text });
@@ -476,7 +514,7 @@ export function TypingResultPage() {
             : "last third";
       insights.push({
         tone: "info",
-        text: `Most mistakes were in the ${place} of the passage (words ${worstSegment.from}–${worstSegment.to}).`,
+        text: `Most mistakes were in the ${place} of the passage (${noun} ${worstSegment.from}–${worstSegment.to}).`,
       });
     }
   }
@@ -622,7 +660,7 @@ export function TypingResultPage() {
             icon={<Target />}
             label="Accuracy"
             value={accuracy != null ? `${accuracy.toFixed(1)}%` : "—"}
-            detail="Based on available word metrics"
+            detail={`Based on ${isChar ? "character" : "word"} metrics`}
             progress={accuracy}
             accent="#22b66b"
           />
@@ -657,12 +695,38 @@ export function TypingResultPage() {
 
         <section className="mb-3 grid gap-3 lg:grid-cols-[1.1fr_.9fr]">
           <div className="rounded-2xl border border-blue-100 bg-white p-5 shadow-[0_4px_18px_rgba(91,61,180,0.06)] sm:p-6">
-            <div className="flex items-center gap-2">
-              <BarChart3 className="text-blue-700" />
-              <h2 className="text-lg font-black">Your words at a glance</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="text-blue-700" />
+                <h2 className="text-lg font-black">Your {noun} at a glance</h2>
+              </div>
+              {hasWord && hasChar && (
+                <div
+                  role="tablist"
+                  aria-label="Result unit"
+                  className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-black print:hidden"
+                >
+                  {(["word", "character"] as const).map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      role="tab"
+                      aria-selected={metric === kind}
+                      onClick={() => {
+                        setReviewMetric(kind);
+                        setActiveErrorType("all");
+                        setRowLimit(ROW_STEP);
+                      }}
+                      className={`rounded-lg px-3 py-1.5 transition ${metric === kind ? "bg-blue-700 text-white shadow-sm" : "text-slate-500 hover:text-blue-700"}`}
+                    >
+                      {kind === "word" ? "Words" : "Characters"}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <p className="mt-1 text-sm text-slate-500">
-              How the words in this attempt were scored.
+              How the {noun} in this attempt were scored.
             </p>
             <div className="mt-4 flex h-4 w-full overflow-hidden rounded-full bg-slate-100">
               {wordParts.map((part) =>
@@ -707,7 +771,7 @@ export function TypingResultPage() {
                 <strong className="block text-base font-black text-slate-900">
                   {typedWords} / {expectedWords || "—"}
                 </strong>
-                <span className="font-bold text-slate-400">Words typed</span>
+                <span className="font-bold text-slate-400">{Noun} typed</span>
               </div>
               <div className="rounded-xl border border-slate-100 px-2 py-2">
                 <strong className="block text-base font-black text-slate-900">
@@ -722,6 +786,35 @@ export function TypingResultPage() {
                 <span className="font-bold text-slate-400">Error rate</span>
               </div>
             </div>
+
+            {netSpeed != null && grossSpeed != null && (
+              <div className="mt-2 grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="rounded-xl border border-slate-100 px-2 py-2">
+                  <strong className="block text-base font-black text-slate-900">
+                    {netSpeed.toFixed(1)}
+                  </strong>
+                  <span className="font-bold text-slate-400">
+                    Net {speedUnitShort}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-slate-100 px-2 py-2">
+                  <strong className="block text-base font-black text-slate-900">
+                    {grossSpeed.toFixed(1)}
+                  </strong>
+                  <span className="font-bold text-slate-400">
+                    Gross {speedUnitShort}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-slate-100 px-2 py-2">
+                  <strong className="block text-base font-black text-slate-900">
+                    {core?.accuracy != null
+                      ? `${core.accuracy.toFixed(1)}%`
+                      : "—"}
+                  </strong>
+                  <span className="font-bold text-slate-400">Accuracy</span>
+                </div>
+              </div>
+            )}
 
             <div className="mt-5">
               <div className="flex items-center justify-between">
@@ -740,7 +833,7 @@ export function TypingResultPage() {
                     {heat.map((cell) => (
                       <div
                         key={cell.seg}
-                        title={`Words ${cell.from}–${cell.to}: ${cell.count} mistake${cell.count === 1 ? "" : "s"}`}
+                        title={`${Noun} ${cell.from}–${cell.to}: ${cell.count} mistake${cell.count === 1 ? "" : "s"}`}
                         className="h-14 rounded-md"
                         style={{
                           backgroundColor: cell.count
@@ -842,114 +935,116 @@ export function TypingResultPage() {
           </div>
         </section>
 
-        <section className="mt-3 rounded-2xl border border-blue-100 bg-white p-4 shadow-[0_4px_18px_rgba(37,99,235,0.06)] sm:p-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-black uppercase tracking-[.18em] text-blue-700">
-                Passage review
-              </p>
-              <h2 className="mt-1 text-xl font-black">
-                Your passage, side by side
-              </h2>
-              <p className="mt-1 text-sm text-slate-500">
-                Green marks correct words, red marks incorrect substitutions,
-                amber marks omissions, and blue marks extra words. These are
-                loaded from your saved attempt result.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2 text-xs font-bold">
-              <Legend color="#16a34a" label="Correct" />
-              <Legend
-                color="#ef4444"
-                label={`Incorrect ${detailCounts.incorrect}`}
-              />
-              <Legend
-                color="#f59e0b"
-                label={`Missing ${detailCounts.missing}`}
-              />
-              <Legend color="#8b5cf6" label={`Extra ${detailCounts.extra}`} />
-            </div>
-          </div>
-
-          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <DetailCount
-              label="Incorrect words"
-              value={detailCounts.incorrect}
-              tone="red"
-            />
-            <DetailCount
-              label="Missing words"
-              value={detailCounts.missing}
-              tone="amber"
-            />
-            <DetailCount
-              label="Extra words"
-              value={detailCounts.extra}
-              tone="blue"
-            />
-            <DetailCount
-              label="Total flagged"
-              value={
-                detailCounts.incorrect +
-                detailCounts.missing +
-                detailCounts.extra
-              }
-              tone="slate"
-            />
-          </div>
-
-          {detailsLoading ? (
-            <div className="mt-4 rounded-xl bg-slate-50 p-5 text-sm text-slate-500">
-              Loading all word-level corrections…
-            </div>
-          ) : expectedText || typedText ? (
-            <>
-              <div
-                className={`mt-4 grid gap-4 ${expectedText && typedText ? "xl:grid-cols-2" : ""}`}
-              >
-                {expectedText && (
-                  <PassageReviewPanel
-                    title="Original passage"
-                    subtitle="Reference text"
-                    text={expectedText}
-                    side="expected"
-                    details={details}
-                  />
-                )}
-                {typedText && (
-                  <PassageReviewPanel
-                    title="Your typed passage"
-                    subtitle="Your submitted text"
-                    text={typedText}
-                    side="typed"
-                    details={details}
-                  />
-                )}
-              </div>
-              {(!expectedText || !typedText) && (
-                <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                  The {!expectedText ? "original" : "typed"} passage text is not
-                  available for this attempt, so only the{" "}
-                  {!expectedText ? "typed" : "original"} passage is shown.
+        {!isChar && (
+          <section className="mt-3 rounded-2xl border border-blue-100 bg-white p-4 shadow-[0_4px_18px_rgba(37,99,235,0.06)] sm:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-black uppercase tracking-[.18em] text-blue-700">
+                  Passage review
                 </p>
-              )}
-            </>
-          ) : (
-            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-              The original and typed passage text could not be loaded for this
-              attempt. Open the result right after submitting, or make sure the
-              attempt API returns <code>originalText</code> and{" "}
-              <code>typedText</code>.
+                <h2 className="mt-1 text-xl font-black">
+                  Your passage, side by side
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Green marks correct words, red marks incorrect substitutions,
+                  amber marks omissions, and blue marks extra words. These are
+                  loaded from your saved attempt result.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs font-bold">
+                <Legend color="#16a34a" label="Correct" />
+                <Legend
+                  color="#ef4444"
+                  label={`Incorrect ${detailCounts.incorrect}`}
+                />
+                <Legend
+                  color="#f59e0b"
+                  label={`Missing ${detailCounts.missing}`}
+                />
+                <Legend color="#8b5cf6" label={`Extra ${detailCounts.extra}`} />
+              </div>
             </div>
-          )}
 
-          {!detailsLoading && !hasDetailRecords && (
-            <p className="mt-3 rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">
-              No incorrect, missing or extra word records were returned for this
-              attempt.
-            </p>
-          )}
-        </section>
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <DetailCount
+                label="Incorrect words"
+                value={detailCounts.incorrect}
+                tone="red"
+              />
+              <DetailCount
+                label="Missing words"
+                value={detailCounts.missing}
+                tone="amber"
+              />
+              <DetailCount
+                label="Extra words"
+                value={detailCounts.extra}
+                tone="blue"
+              />
+              <DetailCount
+                label="Total flagged"
+                value={
+                  detailCounts.incorrect +
+                  detailCounts.missing +
+                  detailCounts.extra
+                }
+                tone="slate"
+              />
+            </div>
+
+            {detailsLoading ? (
+              <div className="mt-4 rounded-xl bg-slate-50 p-5 text-sm text-slate-500">
+                Loading all word-level corrections…
+              </div>
+            ) : expectedText || typedText ? (
+              <>
+                <div
+                  className={`mt-4 grid gap-4 ${expectedText && typedText ? "xl:grid-cols-2" : ""}`}
+                >
+                  {expectedText && (
+                    <PassageReviewPanel
+                      title="Original passage"
+                      subtitle="Reference text"
+                      text={expectedText}
+                      side="expected"
+                      details={unitDetails}
+                    />
+                  )}
+                  {typedText && (
+                    <PassageReviewPanel
+                      title="Your typed passage"
+                      subtitle="Your submitted text"
+                      text={typedText}
+                      side="typed"
+                      details={unitDetails}
+                    />
+                  )}
+                </div>
+                {(!expectedText || !typedText) && (
+                  <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    The {!expectedText ? "original" : "typed"} passage text is
+                    not available for this attempt, so only the{" "}
+                    {!expectedText ? "typed" : "original"} passage is shown.
+                  </p>
+                )}
+              </>
+            ) : (
+              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                The original and typed passage text could not be loaded for this
+                attempt. Open the result right after submitting, or make sure
+                the attempt API returns <code>originalText</code> and{" "}
+                <code>typedText</code>.
+              </div>
+            )}
+
+            {!detailsLoading && !hasDetailRecords && (
+              <p className="mt-3 rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-700">
+                No incorrect, missing or extra word records were returned for
+                this attempt.
+              </p>
+            )}
+          </section>
+        )}
 
         <section className="mt-3 overflow-hidden rounded-2xl border border-blue-100 bg-white shadow-[0_4px_18px_rgba(37,99,235,0.06)]">
           <div className="border-b border-slate-100 p-4 sm:p-5">
@@ -960,8 +1055,8 @@ export function TypingResultPage() {
               What was correct and what needs practice?
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              Review each recorded word-level difference from your submitted
-              passage.
+              Review each recorded {isChar ? "character" : "word"}-level
+              difference from your submitted passage.
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               {(["all", "incorrect", "missing", "extra"] as const).map(
@@ -969,7 +1064,10 @@ export function TypingResultPage() {
                   <button
                     key={type}
                     type="button"
-                    onClick={() => setActiveErrorType(type)}
+                    onClick={() => {
+                      setActiveErrorType(type);
+                      setRowLimit(ROW_STEP);
+                    }}
                     className={`rounded-xl px-4 py-2 text-xs font-black capitalize transition ${activeErrorType === type ? "bg-blue-700 text-white shadow-sm" : "border border-slate-200 bg-white text-slate-600 hover:bg-blue-50 hover:text-blue-700"}`}
                   >
                     {type === "all" ? "All corrections" : type}
@@ -998,45 +1096,58 @@ export function TypingResultPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleErrorRecords.map((record, index) => (
-                    <tr
-                      key={`${record.type}-${record.unit ?? "word"}-${record.index}-${index}`}
-                      className="border-t border-slate-100 hover:bg-blue-50/40"
-                    >
-                      <td className="px-5 py-3 font-bold text-slate-700">
-                        {record.index}
-                      </td>
-                      <td className="px-5 py-3">
-                        <span
-                          className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${record.type === "incorrect" ? "bg-rose-50 text-rose-700" : record.type === "missing" ? "bg-amber-50 text-amber-700" : "bg-blue-50 text-blue-700"}`}
-                        >
-                          {record.type === "incorrect"
-                            ? "Incorrect / substitution"
-                            : record.type === "missing"
-                              ? "Missing / omission"
-                              : "Extra"}
-                        </span>
-                      </td>
-                      <td className="px-5 py-3 font-semibold text-emerald-700">
-                        {record.expected ?? "—"}
-                      </td>
-                      <td className="px-5 py-3 font-semibold text-rose-600">
-                        {record.typed ?? "—"}
-                      </td>
-                      <td className="px-5 py-3 text-slate-500">
-                        {record.unit ?? "WORD"}
-                      </td>
-                    </tr>
-                  ))}
+                  {visibleErrorRecords
+                    .slice(0, rowLimit)
+                    .map((record, index) => (
+                      <tr
+                        key={`${record.type}-${record.unit}-${record.index}-${index}`}
+                        className="border-t border-slate-100 hover:bg-blue-50/40"
+                      >
+                        <td className="px-5 py-3 font-bold text-slate-700">
+                          {record.index}
+                        </td>
+                        <td className="px-5 py-3">
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${record.type === "incorrect" ? "bg-rose-50 text-rose-700" : record.type === "missing" ? "bg-amber-50 text-amber-700" : "bg-blue-50 text-blue-700"}`}
+                          >
+                            {record.type === "incorrect"
+                              ? "Incorrect / substitution"
+                              : record.type === "missing"
+                                ? "Missing / omission"
+                                : "Extra"}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3 font-semibold text-emerald-700">
+                          {showText(record.expected)}
+                        </td>
+                        <td className="px-5 py-3 font-semibold text-rose-600">
+                          {showText(record.typed)}
+                        </td>
+                        <td className="px-5 py-3 text-slate-500">
+                          {record.unit ?? "WORD"}
+                        </td>
+                      </tr>
+                    ))}
                 </tbody>
               </table>
+              {visibleErrorRecords.length > rowLimit && (
+                <div className="border-t border-slate-100 p-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setRowLimit((limit) => limit + ROW_STEP)}
+                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-black text-blue-700 hover:bg-blue-50"
+                  >
+                    Show more ({visibleErrorRecords.length - rowLimit} left)
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="p-8 text-center">
               <CheckCircle2 className="mx-auto text-emerald-500" size={28} />
               <p className="mt-2 font-bold text-slate-800">
                 {activeErrorType === "all"
-                  ? "Excellent — no recorded word errors"
+                  ? `Excellent — no recorded ${isChar ? "character" : "word"} errors`
                   : `No ${activeErrorType} errors`}
               </p>
               <p className="mt-1 text-sm text-slate-500">
@@ -1156,6 +1267,15 @@ function DetailCount({
   );
 }
 
+// "␣" shows a space, "↵" a new line, so whitespace errors are visible.
+function showText(value: string | null): string {
+  if (value == null) return "—";
+  if (value === "") return "∅";
+  if (!value.trim())
+    return value.replace(/ /g, "␣").replace(/\n/g, "↵").replace(/\t/g, "⇥");
+  return value;
+}
+
 function PassageReviewPanel({
   title,
   subtitle,
@@ -1169,17 +1289,40 @@ function PassageReviewPanel({
   side: "expected" | "typed";
   details: DetailCollection;
 }) {
-  const words = text.split(/(\s+)/u);
+  const parts = text.split(/(\s+)/u);
+
+  // Marks are matched by the exact text offset when the server sends it and
+  // the text at that offset really is the recorded word. Otherwise the word
+  // number (index) is used, so older results still highlight correctly.
+  const byStart = new Map<number, DetailRecord>();
+  const byIndex = new Map<number, DetailRecord>();
+  const register = (
+    record: DetailRecord,
+    position: TextPosition | null | undefined,
+    word: string | null,
+  ) => {
+    const valid =
+      position &&
+      Number.isFinite(position.start) &&
+      Number.isFinite(position.end) &&
+      word != null &&
+      text.slice(position.start, position.end).trim() === word.trim();
+    if (valid && position) byStart.set(position.start, record);
+    else byIndex.set(record.index, record);
+  };
+
+  const list =
+    side === "expected"
+      ? [...details.missing, ...details.incorrect]
+      : [...details.extra, ...details.incorrect];
+  list.forEach((record) => {
+    if (side === "expected")
+      register(record, record.expectedPosition, record.expected);
+    else register(record, record.typedPosition, record.typed);
+  });
+
   let wordIndex = 0;
-  const incorrectByIndex = new Map(
-    details.incorrect.map((record) => [record.index, record]),
-  );
-  const missingByIndex = new Map(
-    details.missing.map((record) => [record.index, record]),
-  );
-  const extraByIndex = new Map(
-    details.extra.map((record) => [record.index, record]),
-  );
+  let offset = 0;
 
   return (
     <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -1193,34 +1336,33 @@ function PassageReviewPanel({
         </span>
       </header>
       <div className="max-h-[440px] min-h-56 overflow-y-auto whitespace-pre-wrap break-words p-4 text-sm leading-8 text-slate-700 sm:p-5">
-        {words.map((part, partIndex) => {
+        {parts.map((part, partIndex) => {
+          const start = offset;
+          offset += part.length;
           if (/^\s+$/u.test(part))
             return <span key={`space-${partIndex}`}>{part}</span>;
           wordIndex += 1;
-          const index = wordIndex;
-          const incorrect = incorrectByIndex.get(index);
-          const missing = missingByIndex.get(index);
-          const extra = extraByIndex.get(index);
+          const record = byStart.get(start) ?? byIndex.get(wordIndex);
           let className =
             "rounded px-0.5 py-0.5 text-emerald-700 decoration-emerald-400";
           let titleText = "Correct word";
 
-          if (side === "expected") {
-            if (missing) {
+          if (record && side === "expected") {
+            if (record.type === "missing") {
               className =
                 "rounded bg-amber-100 px-1 py-0.5 font-semibold text-amber-800 underline decoration-amber-500 decoration-dotted";
-              titleText = `Missing in your typing${missing.expected ? `: ${missing.expected}` : ""}`;
-            } else if (incorrect) {
+              titleText = "Missing in your typing";
+            } else {
               className =
                 "rounded bg-emerald-50 px-1 py-0.5 font-semibold text-emerald-800 underline decoration-emerald-500";
-              titleText = `Expected word; you typed: ${incorrect.typed ?? "different text"}`;
+              titleText = `Expected word; you typed: ${record.typed ?? "different text"}`;
             }
-          } else {
-            if (incorrect) {
+          } else if (record && side === "typed") {
+            if (record.type === "incorrect") {
               className =
                 "rounded bg-rose-100 px-1 py-0.5 font-semibold text-rose-800 underline decoration-rose-500 decoration-wavy";
-              titleText = `Incorrect. Expected: ${incorrect.expected ?? "not available"}`;
-            } else if (extra) {
+              titleText = `Incorrect. Expected: ${record.expected ?? "not available"}`;
+            } else {
               className =
                 "rounded bg-blue-100 px-1 py-0.5 font-semibold text-blue-800 line-through decoration-violet-500";
               titleText = "Extra word";
@@ -1239,7 +1381,12 @@ function PassageReviewPanel({
         })}
         {side === "typed" &&
           details.extra
-            .filter((record) => record.index > wordIndex)
+            .filter(
+              (record) =>
+                !record.typedPosition &&
+                record.index > wordIndex &&
+                record.typed,
+            )
             .map((record) => (
               <span
                 key={`extra-tail-${record.index}`}

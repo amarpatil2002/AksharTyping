@@ -6,12 +6,17 @@ import {
   CheckCircle2,
   CircleX,
   Clipboard,
+  Eraser,
+  Keyboard,
+  Pause,
+  Timer,
   Download,
   Share2,
   Gauge,
   Target,
   TrendingDown,
   TrendingUp,
+  Activity,
 } from "lucide-react";
 import {
   Area,
@@ -40,6 +45,8 @@ import { getApiErrorMessage } from "../../../shared/api/axios";
 import { typingExamApi } from "../services/typingExamApi";
 import type {
   AnalyticsTimelinePoint,
+  CountSet,
+  MetricKind,
   TypingResultAnalytics,
   TypingResultSummary,
 } from "../types/typingExam.types";
@@ -56,14 +63,6 @@ const COLORS = {
   yellow: "#f5b82e",
   orange: "#f4553a",
   sky: "#2f8cf0",
-};
-
-// Extra per-interval fields returned by the analytics API.
-type TimelinePointExtras = {
-  startSeconds?: number | null;
-  endSeconds?: number | null;
-  typedWords?: number | null;
-  correctWords?: number | null;
 };
 
 // 0 -> "0", 60.04 -> "1", 90 -> "1.5"
@@ -97,6 +96,7 @@ export function TypingResultAnalyticsPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [metricChoice, setMetricChoice] = useState<MetricKind | null>(null);
 
   useEffect(() => {
     if (!attemptId) {
@@ -137,40 +137,81 @@ export function TypingResultAnalyticsPage() {
     };
   }, [attemptId]);
 
-  const word = summary?.coreMetrics.word ?? summary?.coreMetrics.hybrid?.word;
-  const counts = summary?.summary.words;
-  const timeline = analytics?.analytics.speedTimeline ?? [];
-  // Net speed is the correct-words speed. The API's averageWpm is the gross average.
-  const speed =
-    word?.correctWpm ??
-    analytics?.analytics.averageWpm ??
-    analytics?.charts.speedSummary.average ??
+  const wordCore =
+    summary?.coreMetrics.word ?? summary?.coreMetrics.hybrid?.word ?? null;
+  const charCore =
+    summary?.coreMetrics.character ??
+    summary?.coreMetrics.hybrid?.character ??
     null;
-  const accuracy =
-    analytics?.analytics.averageWordAccuracy ??
-    analytics?.analytics.averageAccuracy ??
-    word?.accuracy ??
-    null;
+  const body = analytics?.analytics;
+  const hasWord = !!wordCore && body?.metricAvailability?.word !== false;
+  const hasChar = !!charCore && body?.metricAvailability?.character !== false;
+  // WORD exam opens in words, CHARACTER exam opens in characters.
+  const metric: MetricKind =
+    metricChoice === "character" && hasChar
+      ? "character"
+      : metricChoice === "word" && hasWord
+        ? "word"
+        : hasWord
+          ? "word"
+          : "character";
+  const isChar = metric === "character";
+  const speedUnit = isChar ? "CPM" : "WPM";
+  const noun = isChar ? "characters" : "words";
+  const Noun = isChar ? "Characters" : "Words";
+  const counts: CountSet | null =
+    (isChar ? summary?.summary.characters : summary?.summary.words) ?? null;
+  const timeline = body?.speedTimeline ?? [];
+  // Net speed is the correct-words speed.
+  const speed = isChar
+    ? (charCore?.correctCpm ??
+      body?.averageCpm ??
+      analytics?.charts.speedSummary.character?.average ??
+      null)
+    : (wordCore?.correctWpm ??
+      body?.averageWpm ??
+      analytics?.charts.speedSummary.average ??
+      null);
+  const accuracy = isChar
+    ? (charCore?.accuracy ??
+      body?.averageCharacterAccuracy ??
+      body?.averageAccuracy ??
+      null)
+    : (wordCore?.accuracy ??
+      body?.averageWordAccuracy ??
+      body?.averageAccuracy ??
+      null);
   const highestSpeed =
-    analytics?.analytics.highestWpm ??
-    analytics?.charts.speedSummary.highest ??
+    (isChar ? body?.highestCpm : body?.highestWpm) ??
+    (isChar
+      ? analytics?.charts.speedSummary.character?.highest
+      : analytics?.charts.speedSummary.highest) ??
     null;
   const lowestSpeed =
-    analytics?.analytics.lowestWpm ??
-    analytics?.charts.speedSummary.lowest ??
+    (isChar ? body?.lowestCpm : body?.lowestWpm) ??
+    (isChar
+      ? analytics?.charts.speedSummary.character?.lowest
+      : analytics?.charts.speedSummary.lowest) ??
     null;
+  const speedPolicy = summary?.examPolicy.speed ?? null;
+  // The exam target only applies to the metric it is written in (WPM or CPM).
+  const requiredSpeed =
+    speedPolicy?.required != null &&
+    String(speedPolicy.unit).toUpperCase() === speedUnit
+      ? speedPolicy.required
+      : null;
   const qualification = summary?.qualification;
   const passed = qualification?.passed;
-  const totalErrors =
-    (counts?.incorrect ?? 0) + (counts?.missing ?? 0) + (counts?.extra ?? 0);
   const completion = counts?.expected
     ? Math.min(100, (counts.typed / counts.expected) * 100)
     : null;
 
   const timelineRows = useMemo<TimelineRow[]>(
     () =>
-      timeline.map((rawPoint: AnalyticsTimelinePoint, index) => {
-        const point = rawPoint as AnalyticsTimelinePoint & TimelinePointExtras;
+      timeline.map((point: AnalyticsTimelinePoint, index) => {
+        const incorrect =
+          (isChar ? point.incorrectCharacters : point.incorrectWords) ?? 0;
+        const extra = (isChar ? point.extraCharacters : point.extraWords) ?? 0;
         return {
           // Each point covers one interval, so label it "0–1m", "1–2m"...
           // The first interval therefore starts at 0 and is never empty.
@@ -179,17 +220,21 @@ export function TypingResultAnalyticsPage() {
               ? `${formatMinute(point.startSeconds)}–${formatMinute(point.endSeconds)}m`
               : `${Math.max(0, (point.minute ?? index + 1) - 1)}–${point.minute ?? index + 1}m`,
           minuteValue: point.minute ?? index,
-          grossWpm: point.grossWpm ?? null,
-          correctWpm: point.correctWpm ?? null,
-          errors: point.incorrectWords ?? 0,
-          typed: point.typedWords ?? null,
-          correct: point.correctWords ?? null,
+          grossWpm: (isChar ? point.grossCpm : point.grossWpm) ?? null,
+          correctWpm: (isChar ? point.correctCpm : point.correctWpm) ?? null,
+          // Wrong input of this interval = incorrect + extra.
+          errors: incorrect + extra,
+          typed: (isChar ? point.typedCharacters : point.typedWords) ?? null,
+          correct:
+            (isChar ? point.correctCharacters : point.correctWords) ?? null,
           startSeconds: point.startSeconds ?? null,
           endSeconds: point.endSeconds ?? null,
-          accuracy: point.wordAccuracy ?? point.accuracy ?? null,
+          accuracy: isChar
+            ? (point.characterAccuracy ?? null)
+            : (point.wordAccuracy ?? point.accuracy ?? null),
         };
       }),
-    [timeline],
+    [timeline, isChar],
   );
 
   const consistency = useMemo(() => {
@@ -209,8 +254,8 @@ export function TypingResultAnalyticsPage() {
   }, [timelineRows]);
 
   const speedProgress =
-    summary?.examPolicy.speed?.required && speed != null
-      ? Math.min(100, (speed / summary.examPolicy.speed.required) * 100)
+    requiredSpeed && speed != null
+      ? Math.min(100, (speed / requiredSpeed) * 100)
       : null;
 
   const wordBreakdown = [
@@ -244,8 +289,6 @@ export function TypingResultAnalyticsPage() {
     },
   ].filter((item) => item.value > 0);
 
-  const requiredSpeed = summary?.examPolicy.speed?.required ?? null;
-  const speedUnit = summary?.examPolicy.speed?.unit ?? "WPM";
   const perMinuteSpeed = timelineRows.map((row) => ({
     ...row,
     speedValue: row.correctWpm ?? row.grossWpm,
@@ -322,9 +365,9 @@ export function TypingResultAnalyticsPage() {
     }));
   const funnelRows = counts
     ? [
-        { name: "Passage words", value: counts.expected, color: "#94a3b8" },
-        { name: "Words typed", value: counts.typed, color: COLORS.sky },
-        { name: "Correct words", value: counts.correct, color: COLORS.green },
+        { name: `Passage ${noun}`, value: counts.expected, color: "#94a3b8" },
+        { name: `${Noun} typed`, value: counts.typed, color: COLORS.sky },
+        { name: `Correct ${noun}`, value: counts.correct, color: COLORS.green },
       ]
     : [];
   const unfinished =
@@ -375,26 +418,26 @@ export function TypingResultAnalyticsPage() {
     tips.push({
       tone: "warn",
       title: `Reached ${completion.toFixed(0)}% of the passage`,
-      text: `You typed ${counts.typed} of ${counts.expected} words, so ${counts.missing} words were never typed. Typing faster, not slower, is your biggest gain.`,
+      text: `You typed ${counts.typed} of ${counts.expected} ${noun}, so ${counts.missing} ${noun} were never typed. Typing faster, not slower, is your biggest gain.`,
     });
   } else if (laneTotals.missing > 0) {
     tips.push({
       tone: "info",
-      title: `${laneTotals.missing} missing words`,
+      title: `${laneTotals.missing} missing ${noun}`,
       text: "Read one phrase ahead and check the line before moving on so no word is skipped.",
     });
   }
   if (laneTotals.extra > 0) {
     tips.push({
       tone: "info",
-      title: `${laneTotals.extra} extra words`,
+      title: `${laneTotals.extra} extra ${noun}`,
       text: "Avoid repeated or double key presses. Type with a calm, even rhythm.",
     });
   }
   if (laneTotals.incorrect > 0) {
     tips.push({
       tone: "info",
-      title: `${laneTotals.incorrect} incorrect words`,
+      title: `${laneTotals.incorrect} incorrect ${noun}`,
       text: "Note the words you mistyped and practise them separately.",
     });
   }
@@ -433,19 +476,37 @@ export function TypingResultAnalyticsPage() {
     { metric: "Completion", value: Math.round(completion ?? 0) },
   ];
 
-  const copyResult = useCallback(async () => {
-    if (!summary) return;
-    const report = [
+  const buildReport = useCallback(() => {
+    if (!summary) return "";
+    const lines = [
       `Typing result: ${summary.exam.name}`,
       `Passage: ${summary.passage.title}`,
       `Status: ${qualification?.status ?? "Not calculated"}`,
-      `Speed: ${speed != null ? `${speed.toFixed(1)} ${summary.examPolicy.speed?.unit ?? "WPM"}` : "Not available"}`,
-      `Accuracy: ${accuracy != null ? `${accuracy.toFixed(1)}%` : "Not available"}`,
-      `Correct words: ${counts?.correct ?? 0}`,
-      `Incorrect words: ${counts?.incorrect ?? 0}`,
-      `Missing words: ${counts?.missing ?? 0}`,
-      `Extra words: ${counts?.extra ?? 0}`,
-    ].join("\n");
+    ];
+    if (wordCore) {
+      lines.push(
+        `Word speed: ${wordCore.correctWpm.toFixed(1)} WPM (gross ${wordCore.grossWpm.toFixed(1)})`,
+        `Word accuracy: ${wordCore.accuracy.toFixed(1)}%`,
+        `Words - correct ${wordCore.correctWords}, incorrect ${wordCore.incorrectWords}, missing ${wordCore.missingWords}, extra ${wordCore.extraWords}`,
+      );
+    }
+    if (charCore) {
+      lines.push(
+        `Character speed: ${charCore.correctCpm.toFixed(1)} CPM (gross ${charCore.grossCpm.toFixed(1)})`,
+        `Character accuracy: ${charCore.accuracy.toFixed(1)}%`,
+        `Characters - correct ${charCore.correctCharacters}, incorrect ${charCore.incorrectCharacters}, missing ${charCore.missingCharacters}, extra ${charCore.extraCharacters}`,
+      );
+    }
+    lines.push(
+      `Time taken: ${formatElapsed(summary.elapsedSeconds)}`,
+      `Attempt ID: ${attemptId}`,
+    );
+    return lines.join("\n");
+  }, [summary, qualification?.status, wordCore, charCore, attemptId]);
+
+  const copyResult = useCallback(async () => {
+    const report = buildReport();
+    if (!report) return;
     try {
       await navigator.clipboard.writeText(report);
       setCopied(true);
@@ -455,24 +516,7 @@ export function TypingResultAnalyticsPage() {
         "Could not copy the result. Please copy the visible values manually.",
       );
     }
-  }, [summary, qualification?.status, speed, accuracy, counts]);
-
-  const buildReport = useCallback(() => {
-    if (!summary) return "";
-    return [
-      `Typing result: ${summary.exam.name}`,
-      `Passage: ${summary.passage.title}`,
-      `Status: ${qualification?.status ?? "Not calculated"}`,
-      `Speed: ${speed != null ? `${speed.toFixed(1)} ${summary.examPolicy.speed?.unit ?? "WPM"}` : "Not available"}`,
-      `Accuracy: ${accuracy != null ? `${accuracy.toFixed(1)}%` : "Not available"}`,
-      `Correct words: ${counts?.correct ?? 0}`,
-      `Incorrect words: ${counts?.incorrect ?? 0}`,
-      `Missing words: ${counts?.missing ?? 0}`,
-      `Extra words: ${counts?.extra ?? 0}`,
-      `Time taken: ${formatElapsed(summary.elapsedSeconds)}`,
-      `Attempt ID: ${attemptId}`,
-    ].join("\\n");
-  }, [summary, qualification?.status, speed, accuracy, counts, attemptId]);
+  }, [buildReport]);
 
   const downloadReport = useCallback(() => {
     const report = buildReport();
@@ -568,8 +612,30 @@ export function TypingResultAnalyticsPage() {
               {summary.language}
             </p>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-500 shadow-sm">
-            Attempt · {attemptId.slice(-10)}
+          <div className="flex flex-wrap items-center gap-2">
+            {hasWord && hasChar && (
+              <div
+                role="tablist"
+                aria-label="Metric"
+                className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs font-bold shadow-sm"
+              >
+                {(["word", "character"] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    role="tab"
+                    aria-selected={metric === kind}
+                    onClick={() => setMetricChoice(kind)}
+                    className={`rounded-lg px-3 py-1.5 transition ${metric === kind ? "bg-blue-600 text-white shadow-sm" : "text-slate-500 hover:text-blue-700"}`}
+                  >
+                    {kind === "word" ? "Words · WPM" : "Characters · CPM"}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-500 shadow-sm">
+              Attempt · {attemptId.slice(-10)}
+            </div>
           </div>
         </header>
 
@@ -618,15 +684,15 @@ export function TypingResultAnalyticsPage() {
             <MetricPanel
               label="NET SPEED"
               value={speed != null ? speed.toFixed(1) : "—"}
-              unit={summary.examPolicy.speed?.unit ?? "WPM"}
+              unit={speedUnit}
               icon={<Gauge size={16} />}
             >
               <div className="mt-3 h-px bg-slate-200" />
               <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
                 <span>Required speed</span>
                 <strong className="font-bold text-slate-700">
-                  {summary.examPolicy.speed?.required != null
-                    ? `${summary.examPolicy.speed.required} ${summary.examPolicy.speed.unit}`
+                  {requiredSpeed != null
+                    ? `${requiredSpeed} ${speedUnit}`
                     : "Not specified"}
                 </strong>
               </div>
@@ -640,7 +706,8 @@ export function TypingResultAnalyticsPage() {
               <div className="mt-3 flex items-center gap-3">
                 <AccuracyRing value={accuracy} />
                 <p className="text-xs leading-5 text-slate-500">
-                  Word-level accuracy based on the recorded result metrics.
+                  {Noun === "Words" ? "Word" : "Character"}-level accuracy of
+                  the recorded result.
                 </p>
               </div>
             </MetricPanel>
@@ -721,13 +788,13 @@ export function TypingResultAnalyticsPage() {
                         content={<ChartTooltip />}
                         cursor={{ stroke: "#c9d1de", strokeDasharray: "4 4" }}
                       />
-                      {summary.examPolicy.speed?.required != null && (
+                      {requiredSpeed != null && (
                         <ReferenceLine
-                          y={summary.examPolicy.speed.required}
+                          y={requiredSpeed}
                           stroke={COLORS.green}
                           strokeDasharray="5 5"
                           label={{
-                            value: `Target ${summary.examPolicy.speed.required}`,
+                            value: `Target ${requiredSpeed}`,
                             position: "insideTopRight",
                             fontSize: 10,
                             fill: COLORS.green,
@@ -738,7 +805,7 @@ export function TypingResultAnalyticsPage() {
                       <Area
                         type="linear"
                         dataKey="grossWpm"
-                        name="Gross WPM"
+                        name={`Gross ${speedUnit}`}
                         stroke={COLORS.yellow}
                         strokeWidth={2.5}
                         fill="url(#speedFill-gross)"
@@ -749,7 +816,7 @@ export function TypingResultAnalyticsPage() {
                       <Area
                         type="linear"
                         dataKey="correctWpm"
-                        name="Correct WPM"
+                        name={`Correct ${speedUnit}`}
                         stroke={COLORS.sky}
                         strokeWidth={2.5}
                         fill="url(#speedFill-correct)"
@@ -775,23 +842,23 @@ export function TypingResultAnalyticsPage() {
                   <LegendMark
                     shape="circle"
                     color={COLORS.yellow}
-                    label="Gross WPM"
+                    label={`Gross ${speedUnit}`}
                   />
                   <LegendMark
                     shape="square"
                     color={COLORS.sky}
-                    label="Correct WPM"
+                    label={`Correct ${speedUnit}`}
                   />
                   <LegendMark
                     shape="diamond"
                     color={COLORS.orange}
                     label="Errors / min"
                   />
-                  {summary.examPolicy.speed?.required != null && (
+                  {requiredSpeed != null && (
                     <LegendMark
                       shape="dash"
                       color={COLORS.green}
-                      label={`Target ${summary.examPolicy.speed.required}`}
+                      label={`Target ${requiredSpeed}`}
                     />
                   )}
                 </div>
@@ -804,22 +871,22 @@ export function TypingResultAnalyticsPage() {
 
         <section className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
           <StatTile
-            label="CORRECT WORDS"
+            label={`CORRECT ${noun.toUpperCase()}`}
             value={counts?.correct ?? 0}
             tone="green"
           />
           <StatTile
-            label="INCORRECT WORDS"
+            label={`INCORRECT ${noun.toUpperCase()}`}
             value={counts?.incorrect ?? 0}
             tone="red"
           />
           <StatTile
-            label="MISSING WORDS"
+            label={`MISSING ${noun.toUpperCase()}`}
             value={counts?.missing ?? 0}
             tone="amber"
           />
           <StatTile
-            label="EXTRA WORDS"
+            label={`EXTRA ${noun.toUpperCase()}`}
             value={counts?.extra ?? 0}
             tone="purple"
           />
@@ -829,6 +896,87 @@ export function TypingResultAnalyticsPage() {
             tone="blue"
           />
         </section>
+
+        {hasWord && hasChar && wordCore && charCore && (
+          <section className="mb-4 grid gap-3 md:grid-cols-2">
+            {[
+              {
+                key: "word" as const,
+                title: "Word result",
+                unit: "WPM",
+                net: wordCore.correctWpm,
+                gross: wordCore.grossWpm,
+                acc: wordCore.accuracy,
+                typed: wordCore.typedWords,
+                expected: wordCore.expectedWords,
+                noun: "words",
+                color: COLORS.blue,
+              },
+              {
+                key: "character" as const,
+                title: "Character result",
+                unit: "CPM",
+                net: charCore.correctCpm,
+                gross: charCore.grossCpm,
+                acc: charCore.accuracy,
+                typed: charCore.typedCharacters,
+                expected: charCore.expectedCharacters,
+                noun: "characters",
+                color: COLORS.purple,
+              },
+            ].map((card) => (
+              <button
+                key={card.key}
+                type="button"
+                onClick={() => setMetricChoice(card.key)}
+                className={`rounded-xl border bg-white p-4 text-left shadow-[0_2px_12px_rgba(15,23,42,0.035)] transition hover:-translate-y-0.5 sm:p-5 ${metric === card.key ? "border-blue-300 ring-2 ring-blue-100" : "border-slate-100"}`}
+              >
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-extrabold text-slate-800">
+                    {card.title}
+                  </h2>
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-[10px] font-black tracking-wide text-white"
+                    style={{ backgroundColor: card.color }}
+                  >
+                    {card.unit}
+                  </span>
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg bg-slate-50 px-2 py-2">
+                    <strong className="block text-xl font-black text-slate-900">
+                      {card.net.toFixed(1)}
+                    </strong>
+                    <span className="text-[10px] font-bold tracking-wide text-slate-400">
+                      NET
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 px-2 py-2">
+                    <strong className="block text-xl font-black text-slate-900">
+                      {card.gross.toFixed(1)}
+                    </strong>
+                    <span className="text-[10px] font-bold tracking-wide text-slate-400">
+                      GROSS
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 px-2 py-2">
+                    <strong className="block text-xl font-black text-slate-900">
+                      {card.acc.toFixed(1)}%
+                    </strong>
+                    <span className="text-[10px] font-bold tracking-wide text-slate-400">
+                      ACCURACY
+                    </span>
+                  </div>
+                </div>
+                <p className="mt-3 text-xs text-slate-500">
+                  Typed {card.typed.toLocaleString()} of{" "}
+                  {card.expected.toLocaleString()} {card.noun}. Tap to see the
+                  charts in {card.unit}.
+                </p>
+              </button>
+            ))}
+          </section>
+        )}
 
         <section className="mb-4 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
           <div className="mb-4 flex items-center justify-between gap-3">
@@ -878,10 +1026,10 @@ export function TypingResultAnalyticsPage() {
           <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
             <div className="mb-3">
               <h2 className="text-sm font-extrabold text-slate-800">
-                Word accuracy breakdown
+                {Noun} accuracy breakdown
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                Distribution of the words evaluated in this attempt
+                Distribution of the {noun} evaluated in this attempt
               </p>
             </div>
             {nonZeroWordBreakdown.length ? (
@@ -936,7 +1084,9 @@ export function TypingResultAnalyticsPage() {
                 </div>
               </div>
             ) : (
-              <ChartEmpty message="Word-level counts are not available for this attempt." />
+              <ChartEmpty
+                message={`${Noun} counts are not available for this attempt.`}
+              />
             )}
           </section>
 
@@ -1031,7 +1181,7 @@ export function TypingResultAnalyticsPage() {
                     )}
                     <Bar
                       dataKey="speedValue"
-                      name="Correct WPM"
+                      name={`Correct ${speedUnit}`}
                       radius={[6, 6, 0, 0]}
                       maxBarSize={34}
                     >
@@ -1216,14 +1366,14 @@ export function TypingResultAnalyticsPage() {
                       />
                       <Bar
                         dataKey="correct"
-                        name="Correct WPM"
+                        name={`Correct ${speedUnit}`}
                         stackId="speed"
                         fill={COLORS.green}
                         maxBarSize={34}
                       />
                       <Bar
                         dataKey="lost"
-                        name="Lost to mistakes (WPM)"
+                        name={`Lost to mistakes (${speedUnit})`}
                         stackId="speed"
                         fill={COLORS.orange}
                         radius={[6, 6, 0, 0]}
@@ -1310,10 +1460,10 @@ export function TypingResultAnalyticsPage() {
           <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
             <div className="mb-3">
               <h2 className="text-sm font-extrabold text-slate-800">
-                Correct and incorrect words by interval
+                Correct and wrong {noun} by interval
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                Words typed in each interval, split into correct and incorrect
+                {Noun} typed in each interval, split into correct and wrong
               </p>
             </div>
             {volumeRows.length > 0 ? (
@@ -1347,7 +1497,7 @@ export function TypingResultAnalyticsPage() {
                       />
                       <Bar
                         dataKey="correctWords"
-                        name="Correct words"
+                        name={`Correct ${noun}`}
                         stackId="words"
                         fill={COLORS.green}
                         maxBarSize={64}
@@ -1367,7 +1517,7 @@ export function TypingResultAnalyticsPage() {
                       </Bar>
                       <Bar
                         dataKey="incorrectWords"
-                        name="Incorrect words"
+                        name={`Wrong ${noun}`}
                         stackId="words"
                         fill={COLORS.red}
                         radius={[6, 6, 0, 0]}
@@ -1393,27 +1543,29 @@ export function TypingResultAnalyticsPage() {
                   <LegendMark
                     shape="square"
                     color={COLORS.green}
-                    label="Correct words"
+                    label={`Correct ${noun}`}
                   />
                   <LegendMark
                     shape="square"
                     color={COLORS.red}
-                    label="Incorrect words"
+                    label={`Wrong ${noun}`}
                   />
                 </div>
               </>
             ) : (
-              <ChartEmpty message="Word counts per interval were not returned for this attempt." />
+              <ChartEmpty
+                message={`${Noun} counts per interval were not returned for this attempt.`}
+              />
             )}
           </section>
 
           <section className="min-w-0 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
             <div className="mb-3">
               <h2 className="text-sm font-extrabold text-slate-800">
-                From passage to correct words
+                From passage to correct {noun}
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                How many of the passage words you reached and got right
+                How many of the passage {noun} you reached and got right
               </p>
             </div>
             {funnelRows.length > 0 ? (
@@ -1445,7 +1597,7 @@ export function TypingResultAnalyticsPage() {
                       />
                       <Bar
                         dataKey="value"
-                        name="Words"
+                        name={Noun}
                         radius={[0, 8, 8, 0]}
                         barSize={26}
                       >
@@ -1506,7 +1658,9 @@ export function TypingResultAnalyticsPage() {
                 )}
               </>
             ) : (
-              <ChartEmpty message="Word totals were not returned for this attempt." />
+              <ChartEmpty
+                message={`${Noun} totals were not returned for this attempt.`}
+              />
             )}
           </section>
 
@@ -1516,7 +1670,7 @@ export function TypingResultAnalyticsPage() {
                 Interval scorecard
               </h2>
               <p className="mt-0.5 text-xs text-slate-400">
-                Speed, accuracy and words for every interval of the test
+                Speed, accuracy and {noun} for every interval of the test
               </p>
             </div>
             {timelineRows.length > 0 ? (
@@ -1625,6 +1779,148 @@ export function TypingResultAnalyticsPage() {
           </section>
         </section>
 
+        {body?.activity && body.activity.totalInputEvents > 0 && (
+          <section className="mb-4 rounded-xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(15,23,42,0.035)] sm:p-5">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-800">
+                  Typing behaviour
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  How you typed: corrections, pauses and active time
+                </p>
+              </div>
+              <Activity size={18} className="text-blue-500" />
+            </div>
+            <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
+              <div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {[
+                    {
+                      icon: <Keyboard size={15} />,
+                      label: "INPUT EVENTS",
+                      value: body.activity.totalInputEvents.toLocaleString(),
+                      note: `${body.activity.insertionCount} inserts`,
+                    },
+                    {
+                      icon: <Eraser size={15} />,
+                      label: "CORRECTIONS",
+                      value: (
+                        body.activity.backspaceCount +
+                        body.activity.deleteKeyCount
+                      ).toLocaleString(),
+                      note: `${body.activity.correctionRate.toFixed(1)}% of typing`,
+                    },
+                    {
+                      icon: <Pause size={15} />,
+                      label: "PAUSES",
+                      value: String(body.activity.pauseCount),
+                      note: `longest ${body.activity.longestPauseSeconds.toFixed(1)}s`,
+                    },
+                    {
+                      icon: <Timer size={15} />,
+                      label: "ACTIVE TIME",
+                      value: formatElapsed(body.activity.activeTypingSeconds),
+                      note: `idle ${formatElapsed(body.activity.idleSeconds)}`,
+                    },
+                  ].map((tile) => (
+                    <div
+                      key={tile.label}
+                      className="rounded-lg bg-slate-50 px-3 py-3"
+                    >
+                      <div className="flex items-center justify-between text-slate-400">
+                        <span className="text-[9px] font-bold tracking-[0.08em]">
+                          {tile.label}
+                        </span>
+                        {tile.icon}
+                      </div>
+                      <strong className="mt-1 block text-xl font-black text-slate-900">
+                        {tile.value}
+                      </strong>
+                      <span className="text-[11px] text-slate-400">
+                        {tile.note}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                  <BreakdownBar
+                    label="Correction rate"
+                    value={Math.min(100, body.activity.correctionRate * 4)}
+                    display={`${body.activity.correctionRate.toFixed(1)}%`}
+                    color={COLORS.amber}
+                  />
+                  <BreakdownBar
+                    label="Active typing share"
+                    value={
+                      body.activity.activeTypingSeconds +
+                        body.activity.idleSeconds >
+                      0
+                        ? (body.activity.activeTypingSeconds /
+                            (body.activity.activeTypingSeconds +
+                              body.activity.idleSeconds)) *
+                          100
+                        : null
+                    }
+                    display={
+                      body.activity.activeTypingSeconds +
+                        body.activity.idleSeconds >
+                      0
+                        ? `${Math.round((body.activity.activeTypingSeconds / (body.activity.activeTypingSeconds + body.activity.idleSeconds)) * 100)}%`
+                        : "—"
+                    }
+                    color={COLORS.green}
+                  />
+                </div>
+              </div>
+              {body.insights && (
+                <div className="space-y-2">
+                  {[
+                    {
+                      ok: body.insights.speedImproved,
+                      bad: body.insights.speedDropDetected,
+                      good: "Your speed improved during the test.",
+                      warn: "Your speed dropped during the test.",
+                      neutral: "Your speed stayed steady.",
+                    },
+                    {
+                      ok: body.insights.accuracyImproved,
+                      bad: body.insights.accuracyDropDetected,
+                      good: "Your accuracy improved during the test.",
+                      warn: "Your accuracy dropped during the test.",
+                      neutral: "Your accuracy stayed steady.",
+                    },
+                  ].map((row) => (
+                    <div
+                      key={row.good}
+                      className={`flex items-start gap-2 rounded-lg px-3 py-2.5 text-sm ${row.ok ? "bg-emerald-50 text-emerald-800" : row.bad ? "bg-rose-50 text-rose-800" : "bg-slate-50 text-slate-600"}`}
+                    >
+                      {row.ok ? (
+                        <TrendingUp size={16} className="mt-0.5 shrink-0" />
+                      ) : row.bad ? (
+                        <TrendingDown size={16} className="mt-0.5 shrink-0" />
+                      ) : (
+                        <Activity size={16} className="mt-0.5 shrink-0" />
+                      )}
+                      {row.ok ? row.good : row.bad ? row.warn : row.neutral}
+                    </div>
+                  ))}
+                  {body.insights.mostConsistentMetric !== "NONE" && (
+                    <div className="rounded-lg bg-blue-50 px-3 py-2.5 text-sm text-blue-800">
+                      Most steady metric:{" "}
+                      <strong>
+                        {body.insights.mostConsistentMetric === "CHARACTER"
+                          ? "character speed"
+                          : "word speed"}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
         <section
           className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-4 ${status === "passed" ? "border-emerald-100 bg-[#effbf4]" : status === "failed" ? "border-rose-100 bg-[#fff4f4]" : "border-slate-200 bg-white"}`}
         >
@@ -1637,7 +1933,7 @@ export function TypingResultAnalyticsPage() {
                   : "Your report is ready."}
             </strong>{" "}
             {speed != null && accuracy != null
-              ? `You typed at ${speed.toFixed(1)} ${summary.examPolicy.speed?.unit ?? "WPM"} with ${accuracy.toFixed(1)}% accuracy.`
+              ? `You typed at ${speed.toFixed(1)} ${speedUnit} with ${accuracy.toFixed(1)}% accuracy.`
               : "Review the metrics above to understand your typing performance."}
           </p>
           <div className="flex flex-wrap gap-2">
@@ -1787,15 +2083,6 @@ function BreakdownBar({
         />
       </div>
     </div>
-  );
-}
-
-function LegendDot({ color, label }: { color: string; label: string }) {
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      <i className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
-      {label}
-    </span>
   );
 }
 

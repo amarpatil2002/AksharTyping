@@ -5,6 +5,9 @@ import TypingExam from "../models/TypingExam.js";
 import TypingPassage from "../models/TypingPassage.js";
 import TypingAttempt from "../models/TypingAttempt.js";
 import TypingResult from "../models/TypingResult.js";
+import WordResult from "../models/WordResult.js";
+import CharacterResult from "../models/CharacterResult.js";
+import TypingAnalytics from "../models/TypingAnalytics.js";
 import ExamSpecification from "../models/ExamSpecification.js";
 import User from "../../../models/User.js";
 import { hashGuestAccessToken } from "../../../middleware/attemptAccess.js";
@@ -12,6 +15,7 @@ import { hashGuestAccessToken } from "../../../middleware/attemptAccess.js";
 import {
   calculateCoreResultByType,
   calculateExamResult,
+  getExamConfig,
 } from "../engines/examCalculation.engine.js";
 
 import { fail, ok } from "../utils/http.js";
@@ -73,6 +77,33 @@ export async function listActiveExams(_req, res) {
     .sort({ name: 1 });
 
   return ok(res, exams);
+}
+
+export async function getExamDetails(req, res) {
+  const { examId } = req.params;
+
+  if (!OBJECT_ID_RE.test(examId)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid exam ID.",
+    });
+  }
+
+  const exam = await TypingExam.findOne({
+    _id: examId,
+    status: "ACTIVE",
+  })
+    .select("-__v")
+    .lean();
+
+  if (!exam) {
+    return res.status(404).json({
+      success: false,
+      message: "Exam not found.",
+    });
+  }
+
+  return ok(res, exam);
 }
 
 const OBJECT_ID_RE = /^[0-9a-fA-F]{24}$/;
@@ -137,8 +168,10 @@ export async function getExamSpecifications(req, res, next) {
   }
 }
 
-// GET /exam-specifications/:examId
-// GET /exam-specifications/:examId
+// Exam fields the workspace and spec page need.
+const EXAM_PUBLIC_FIELDS =
+  "name code authority scope state post examType textMetadata durationSeconds";
+
 export async function getExamSpecification(req, res, next) {
   try {
     const { examId } = req.params;
@@ -155,21 +188,41 @@ export async function getExamSpecification(req, res, next) {
       status: "PUBLISHED",
     })
       .select(DETAIL_HIDDEN_FIELDS)
+      .populate({
+        path: "examId",
+        select: EXAM_PUBLIC_FIELDS,
+        match: { status: "ACTIVE" }, // draft/inactive exams stay hidden
+      })
       .lean();
 
-    if (!specification) {
+    // Spec missing, or its exam is not ACTIVE (populate returns null).
+    if (!specification || !specification.examId) {
       return res.status(404).json({
         success: false,
         message: "Exam specification not found.",
       });
     }
 
+    const { examId: exam, ...spec } = specification;
+
+    const baseSeconds = exam.durationSeconds;
+    const extraSeconds = spec.quickFacts?.compensatoryTimeSeconds ?? 0;
+
     setCacheHeaders(res);
 
     return res.status(200).json({
       success: true,
       message: "Exam specification retrieved successfully.",
-      data: specification,
+      data: {
+        exam, // who/what the exam is
+        specification: spec, // rules, scoring, qualification, instructions
+        timing: {
+          // ready-to-use numbers, all in seconds
+          durationSeconds: baseSeconds,
+          compensatoryTimeSeconds: extraSeconds,
+          durationWithCompensatorySeconds: baseSeconds + extraSeconds,
+        },
+      },
     });
   } catch (error) {
     return next(error);
@@ -252,7 +305,7 @@ export async function startAttempt(req, res) {
     return fail(res, 401, "Authentication required.");
   }
 
-  if (passage.language !== exam.language) {
+  if (passage.language !== exam.textMetadata.language) {
     return fail(res, 422, "Passage language must match exam language.");
   }
 
@@ -554,7 +607,7 @@ function getCompactCoreMetrics(coreResult, examType) {
   const { word, character } = getCoreParts(coreResult);
   const metrics = {};
 
-  if ((examType === "WORD" || examType === "HYBRID") && word) {
+  if (word) {
     metrics.word = {
       expectedWords: word.expectedWords,
       typedWords: word.typedWords,
@@ -568,7 +621,7 @@ function getCompactCoreMetrics(coreResult, examType) {
     };
   }
 
-  if ((examType === "CHARACTER" || examType === "HYBRID") && character) {
+  if (character) {
     metrics.character = {
       expectedCharacters: character.expectedCharacters,
       typedCharacters: character.typedCharacters,
@@ -588,29 +641,27 @@ function getCompactCoreMetrics(coreResult, examType) {
 function getCoreCountSummary(coreResult, examType) {
   const { word, character } = getCoreParts(coreResult);
 
-  const words =
-    word && examType !== "CHARACTER"
-      ? {
-          expected: word.expectedWords ?? 0,
-          typed: word.typedWords ?? 0,
-          correct: word.correctWords ?? 0,
-          incorrect: word.incorrectWords ?? 0,
-          missing: word.missingWords ?? 0,
-          extra: word.extraWords ?? 0,
-        }
-      : null;
+  const words = word
+    ? {
+        expected: word.expectedWords ?? 0,
+        typed: word.typedWords ?? 0,
+        correct: word.correctWords ?? 0,
+        incorrect: word.incorrectWords ?? 0,
+        missing: word.missingWords ?? 0,
+        extra: word.extraWords ?? 0,
+      }
+    : null;
 
-  const characters =
-    character && examType !== "WORD"
-      ? {
-          expected: character.expectedCharacters ?? 0,
-          typed: character.typedCharacters ?? 0,
-          correct: character.correctCharacters ?? 0,
-          incorrect: character.incorrectCharacters ?? 0,
-          missing: character.missingCharacters ?? 0,
-          extra: character.extraCharacters ?? 0,
-        }
-      : null;
+  const characters = character
+    ? {
+        expected: character.expectedCharacters ?? 0,
+        typed: character.typedCharacters ?? 0,
+        correct: character.correctCharacters ?? 0,
+        incorrect: character.incorrectCharacters ?? 0,
+        missing: character.missingCharacters ?? 0,
+        extra: character.extraCharacters ?? 0,
+      }
+    : null;
 
   const categories = ["incorrect", "missing", "extra"];
 
@@ -624,7 +675,14 @@ function getCoreCountSummary(coreResult, examType) {
         {
           words: wordCount,
           characters: characterCount,
-          total: wordCount + characterCount,
+          // HYBRID sums both units; WORD / CHARACTER total their own unit
+          // only, so the secondary metric never inflates the primary total.
+          total:
+            examType === "HYBRID"
+              ? wordCount + characterCount
+              : examType === "CHARACTER"
+                ? characterCount
+                : wordCount,
         },
       ];
     }),
@@ -820,15 +878,18 @@ export function buildTypingAnalyticsResponse(data) {
 
   const analytics = {
     ...persisted,
-    lowestWpm: data.examType !== "CHARACTER" ? lowest(wordSpeeds) : undefined,
-    lowestCpm: data.examType !== "WORD" ? lowest(characterSpeeds) : undefined,
+    lowestWpm: summary.words
+      ? (persisted.lowestWpm ?? lowest(wordSpeeds))
+      : undefined,
+    lowestCpm: summary.characters
+      ? (persisted.lowestCpm ?? lowest(characterSpeeds))
+      : undefined,
   };
-
-  if (data.examType === "CHARACTER") delete analytics.lowestWpm;
-  if (data.examType === "WORD") delete analytics.lowestCpm;
 
   const isCharacter = data.examType === "CHARACTER";
   const isHybrid = data.examType === "HYBRID";
+  // WORD exams also carry a CHARACTER result; expose it alongside the word one.
+  const showCharacter = !isCharacter && Boolean(summary.characters);
 
   const speedUnit = isHybrid ? "WPM_AND_CPM" : isCharacter ? "CPM" : "WPM";
 
@@ -888,7 +949,7 @@ export function buildTypingAnalyticsResponse(data) {
       data: timeline.map(({ interval, speed, characterSpeed }) => ({
         interval,
         speed,
-        ...(isHybrid ? { characterSpeed } : {}),
+        ...(showCharacter ? { characterSpeed } : {}),
       })),
     },
 
@@ -898,7 +959,7 @@ export function buildTypingAnalyticsResponse(data) {
       data: timeline.map(({ interval, accuracy, characterAccuracy }) => ({
         interval,
         accuracy,
-        ...(isHybrid ? { characterAccuracy } : {}),
+        ...(showCharacter ? { characterAccuracy } : {}),
       })),
     },
 
@@ -920,7 +981,7 @@ export function buildTypingAnalyticsResponse(data) {
           ? point.incorrectCharacters
           : point.incorrectWords,
 
-        ...(isHybrid
+        ...(showCharacter
           ? {
               correctCharacters: point.correctCharacters,
               incorrectCharacters: point.incorrectCharacters,
@@ -936,7 +997,7 @@ export function buildTypingAnalyticsResponse(data) {
         {
           type: "incorrect",
           count: incorrectCount,
-          ...(isHybrid
+          ...(showCharacter
             ? {
                 wordCount: summary.words?.incorrect ?? 0,
                 characterCount: summary.characters?.incorrect ?? 0,
@@ -946,7 +1007,7 @@ export function buildTypingAnalyticsResponse(data) {
         {
           type: "missing",
           count: missingCount,
-          ...(isHybrid
+          ...(showCharacter
             ? {
                 wordCount: summary.words?.missing ?? 0,
                 characterCount: summary.characters?.missing ?? 0,
@@ -956,7 +1017,7 @@ export function buildTypingAnalyticsResponse(data) {
         {
           type: "extra",
           count: extraCount,
-          ...(isHybrid
+          ...(showCharacter
             ? {
                 wordCount: summary.words?.extra ?? 0,
                 characterCount: summary.characters?.extra ?? 0,
@@ -978,7 +1039,7 @@ export function buildTypingAnalyticsResponse(data) {
         { type: "extra", count: extraCount },
       ],
 
-      ...(isHybrid
+      ...(showCharacter
         ? {
             word: {
               correct: summary.words?.correct ?? 0,
@@ -1006,7 +1067,7 @@ export function buildTypingAnalyticsResponse(data) {
         .map((point) => ({
           interval: point.interval,
           speed: point.speed,
-          ...(isHybrid ? { characterSpeed: point.characterSpeed } : {}),
+          ...(showCharacter ? { characterSpeed: point.characterSpeed } : {}),
         })),
     },
 
@@ -1026,7 +1087,7 @@ export function buildTypingAnalyticsResponse(data) {
           ? point.incorrectCharacters
           : point.incorrectWords,
 
-        ...(isHybrid
+        ...(showCharacter
           ? {
               characterSpeed: point.characterSpeed,
               characterAccuracy: point.characterAccuracy,
@@ -1053,7 +1114,7 @@ export function buildTypingAnalyticsResponse(data) {
         ? (analytics.lowestCpm ?? null)
         : (analytics.lowestWpm ?? null),
 
-      ...(isHybrid
+      ...(showCharacter
         ? {
             character: {
               unit: "CPM",
@@ -1321,6 +1382,12 @@ export function finalizePerformanceTimeline(
     };
   });
 
+  // A snapshot at 0s carries no information and the core engines require
+  // strictly positive timestamps, so drop it instead of failing the submit.
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    if (timeline[index].elapsedSeconds <= 0) timeline.splice(index, 1);
+  }
+
   timeline.sort((a, b) => a.elapsedSeconds - b.elapsedSeconds);
 
   for (let index = 1; index < timeline.length; index += 1) {
@@ -1390,102 +1457,960 @@ function getFrontendElapsedSeconds(performanceTimeline, inputEvents) {
 }
 
 /**
- * Map core word and character timelines into the existing
- * TypingResult analytics structure.
- *
- * This preserves your existing analytics storage structure.
+ * =========================================================
+ * SMALL NUMERIC HELPERS
+ * =========================================================
  */
-function buildTypingAnalytics(coreResult, examType) {
-  const wordTimeline = coreResult.word?.performanceTimeline ?? [];
-  const characterTimeline = coreResult.character?.performanceTimeline ?? [];
 
-  const wordSummary = coreResult.word?.performanceSummary;
-  const characterSummary = coreResult.character?.performanceSummary;
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
 
-  const pointCount = Math.max(wordTimeline.length, characterTimeline.length);
+function roundTo(value, places = 2) {
+  if (!Number.isFinite(value)) return 0;
+  const factor = 10 ** places;
+  return Math.round((value + Number.EPSILON) * factor) / factor;
+}
 
-  const metricType =
-    examType === "HYBRID"
-      ? "WPM_AND_CPM"
-      : examType === "CHARACTER"
-        ? "CPM"
-        : "WPM";
+function nonNegative(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
 
-  if (!pointCount) {
+function meanOf(values) {
+  return values.length
+    ? values.reduce((sum, value) => sum + value, 0) / values.length
+    : null;
+}
+
+function stdDevOf(values) {
+  if (values.length < 2) return 0;
+  const mean = meanOf(values);
+  return Math.sqrt(
+    values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length,
+  );
+}
+
+function finiteValues(values) {
+  return values.filter((value) => Number.isFinite(value));
+}
+
+/**
+ * =========================================================
+ * TYPING ANALYTICS (TypingAnalytics model)
+ * =========================================================
+ *
+ * The core engines return CUMULATIVE snapshots. The TypingAnalytics model
+ * stores PER-INTERVAL values plus separate cumulative counters, so every
+ * interval here is derived from the engines' net-change fields.
+ */
+
+function buildIntervalMetric(unit, point) {
+  if (!point) return undefined;
+
+  const isWord = unit === "word";
+  const prefix = isWord ? "Words" : "Characters";
+
+  const typedDelta = nonNegative(point[`netTyped${prefix}Change`]);
+  const correctDelta = nonNegative(point[`netCorrect${prefix}Change`]);
+  const incorrectDelta = nonNegative(point[`netIncorrect${prefix}Change`]);
+  const extraDelta = nonNegative(point[`netExtra${prefix}Change`]);
+
+  const intervalMinutes = nonNegative(point.intervalSeconds) / 60;
+  const perMinute = (count) =>
+    intervalMinutes > 0 ? roundTo(count / intervalMinutes) : 0;
+
+  const accuracy =
+    typedDelta > 0
+      ? roundTo(clampNumber((correctDelta / typedDelta) * 100, 0, 100))
+      : null;
+
+  if (isWord) {
     return {
-      available: false,
-      intervalSeconds: 60,
-      metricType,
-      speedTimeline: [],
+      typedWords: typedDelta,
+      correctWords: correctDelta,
+      incorrectWords: incorrectDelta,
+      // "Missing" is the part of the passage not typed yet, so it has no
+      // meaningful per-interval value.
+      missingWords: null,
+      extraWords: extraDelta,
+      grossWpm: perMinute(typedDelta),
+      correctWpm: perMinute(correctDelta),
+      accuracy,
+      cumulativeTypedWords: nonNegative(point.typedWords),
+      cumulativeCorrectWords: nonNegative(point.correctWords),
     };
   }
 
+  return {
+    typedCharacters: typedDelta,
+    correctCharacters: correctDelta,
+    incorrectCharacters: incorrectDelta,
+    missingCharacters: null,
+    extraCharacters: extraDelta,
+    grossCpm: perMinute(typedDelta),
+    correctCpm: perMinute(correctDelta),
+    accuracy,
+    cumulativeTypedCharacters: nonNegative(point.typedCharacters),
+    cumulativeCorrectCharacters: nonNegative(point.correctCharacters),
+  };
+}
+
+function summarizeSpeed(values) {
+  const speeds = finiteValues(values);
+  if (!speeds.length) return {};
+
+  const mean = meanOf(speeds);
+  const deviation = stdDevOf(speeds);
+
+  return {
+    highest: roundTo(Math.max(...speeds)),
+    lowest: roundTo(Math.min(...speeds)),
+    average: roundTo(mean),
+    firstInterval: roundTo(speeds[0]),
+    lastInterval: roundTo(speeds.at(-1)),
+    consistencyPercentage:
+      mean > 0
+        ? roundTo(clampNumber(100 - (deviation / mean) * 100, 0, 100))
+        : 0,
+    speedVariation: roundTo(deviation),
+  };
+}
+
+function summarizeAccuracy(values) {
+  const accuracies = finiteValues(values);
+  if (!accuracies.length) return {};
+
+  return {
+    average: roundTo(meanOf(accuracies)),
+    highest: roundTo(Math.max(...accuracies)),
+    lowest: roundTo(Math.min(...accuracies)),
+    firstInterval: roundTo(accuracies[0]),
+    lastInterval: roundTo(accuracies.at(-1)),
+  };
+}
+
+function buildMetricAnalytics(items, key, speedField, volume) {
+  const speeds = items.map((item) => item[key]?.[speedField]);
+  const accuracies = items.map((item) => item[key]?.accuracy);
+
+  return {
+    speed: summarizeSpeed(speeds),
+    accuracy: summarizeAccuracy(accuracies),
+    volume,
+  };
+}
+
+function coefficientOfVariation(values) {
+  const speeds = finiteValues(values);
+  const mean = meanOf(speeds);
+  return speeds.length > 1 && mean > 0 ? stdDevOf(speeds) / mean : null;
+}
+
+function buildActivityAnalytics(core) {
+  const input =
+    core.word?.inputAnalytics?.available === true
+      ? core.word.inputAnalytics
+      : core.character?.inputAnalytics?.available === true
+        ? core.character.inputAnalytics
+        : null;
+
+  if (!input) return {};
+
+  const timing = input.timing ?? {};
+  const pauseCount = Number(timing.pauseCount) || 0;
+  const totalPauseSeconds = Number(timing.longEventGapSeconds) || 0;
+
+  return {
+    totalInputEvents: input.totalEvents ?? null,
+    insertionCount: input.insertionCount ?? null,
+    deletionCount: input.deletionCount ?? null,
+    replacementCount: input.replacementCount ?? null,
+    backspaceCount: input.backspaceCount ?? null,
+    deleteKeyCount: input.forwardDeleteCount ?? null,
+    pauseCount,
+    totalPauseSeconds,
+    longestPauseSeconds: timing.longestPauseSeconds ?? null,
+    averagePauseSeconds: pauseCount
+      ? roundTo(totalPauseSeconds / pauseCount, 3)
+      : 0,
+    activeTypingSeconds: timing.shortEventGapSeconds ?? null,
+    idleSeconds: totalPauseSeconds,
+    correctionRate: input.correctionRate ?? null,
+  };
+}
+
+function buildInsights(items, wordAnalytics, characterAnalytics) {
+  const primary = items.map(
+    (item) => item.word?.correctWpm ?? item.character?.correctCpm ?? null,
+  );
+  const accuracy = items.map(
+    (item) => item.word?.accuracy ?? item.character?.accuracy ?? null,
+  );
+
+  const speeds = primary.filter(Number.isFinite);
+  const accuracies = accuracy.filter(Number.isFinite);
+
+  let strongestInterval = null;
+  let weakestInterval = null;
+
+  primary.forEach((speed, index) => {
+    if (!Number.isFinite(speed)) return;
+    const interval = items[index].interval;
+
+    if (strongestInterval === null || speed > primary[strongestInterval - 1]) {
+      strongestInterval = interval;
+    }
+    if (weakestInterval === null || speed < primary[weakestInterval - 1]) {
+      weakestInterval = interval;
+    }
+  });
+
+  const hasTrend = speeds.length >= 2;
+
+  const speedDropDetected = hasTrend
+    ? speeds.some(
+        (speed, index) => index > 0 && speed < speeds[index - 1] * 0.8,
+      )
+    : null;
+
+  const accuracyDropDetected =
+    accuracies.length >= 2
+      ? accuracies.some(
+          (value, index) => index > 0 && value < accuracies[index - 1] - 5,
+        )
+      : null;
+
+  const wordCv = wordAnalytics
+    ? coefficientOfVariation(items.map((item) => item.word?.correctWpm))
+    : null;
+  const characterCv = characterAnalytics
+    ? coefficientOfVariation(items.map((item) => item.character?.correctCpm))
+    : null;
+
+  let mostConsistentMetric = "NONE";
+  if (wordCv !== null && characterCv !== null) {
+    mostConsistentMetric = wordCv <= characterCv ? "WORD" : "CHARACTER";
+  } else if (wordCv !== null) {
+    mostConsistentMetric = "WORD";
+  } else if (characterCv !== null) {
+    mostConsistentMetric = "CHARACTER";
+  }
+
+  return {
+    speedImproved: hasTrend ? speeds.at(-1) > speeds[0] : null,
+    accuracyImproved:
+      accuracies.length >= 2 ? accuracies.at(-1) > accuracies[0] : null,
+    speedDropDetected,
+    accuracyDropDetected,
+    strongestInterval,
+    weakestInterval,
+    mostConsistentMetric,
+  };
+}
+
+/**
+ * Build a TypingAnalytics document (without ids) from a core result.
+ */
+function buildTypingAnalyticsDocument(coreResult, examType, elapsedSeconds) {
+  const word = coreResult.word ?? coreResult.hybrid?.word ?? null;
+  const character =
+    coreResult.character ?? coreResult.hybrid?.character ?? null;
+
+  const stored = buildStoredCoreResult({ word, character });
+
+  const wordTimeline = word?.performanceTimeline ?? [];
+  const characterTimeline = character?.performanceTimeline ?? [];
+  const pointCount = Math.max(wordTimeline.length, characterTimeline.length);
+
   const speedTimeline = Array.from({ length: pointCount }, (_, index) => {
-    const word = wordTimeline[index];
-    const character = characterTimeline[index];
+    const wordPoint = wordTimeline[index];
+    const characterPoint = characterTimeline[index];
+    const reference = wordPoint ?? characterPoint;
+
+    const startSeconds = nonNegative(reference.intervalStartMs) / 1000;
+    const endSeconds =
+      nonNegative(reference.intervalEndMs) / 1000 ||
+      nonNegative(reference.elapsedSeconds);
 
     return {
-      minute: index + 1,
       interval: index + 1,
-
-      startSeconds: word?.startSeconds ?? character?.startSeconds ?? 0,
-
-      endSeconds: word?.endSeconds ?? character?.endSeconds ?? 0,
-
-      intervalSeconds: word?.intervalSeconds ?? character?.intervalSeconds ?? 0,
-
-      typedWords: word?.typedWords,
-      correctWords: word?.correctWords,
-      incorrectWords: word?.incorrectWords,
-      grossWpm: word?.grossWpm,
-      correctWpm: word?.correctWpm,
-      wordAccuracy: word?.accuracy,
-
-      typedCharacters: character?.typedCharacters,
-      correctCharacters: character?.correctCharacters,
-      incorrectCharacters: character?.incorrectCharacters,
-      grossCpm: character?.grossCpm,
-      correctCpm: character?.correctCpm,
-      characterAccuracy: character?.accuracy,
-
-      accuracy:
-        examType === "WORD"
-          ? word?.accuracy
-          : examType === "CHARACTER"
-            ? character?.accuracy
-            : undefined,
+      minute: Math.max(1, Math.ceil(endSeconds / 60)),
+      startSeconds,
+      endSeconds,
+      intervalSeconds: nonNegative(reference.intervalSeconds),
+      word: buildIntervalMetric("word", wordPoint),
+      character: buildIntervalMetric("character", characterPoint),
     };
   });
 
+  const longestInterval = Math.max(
+    0,
+    ...speedTimeline.map((item) => item.intervalSeconds),
+  );
+
+  const wordAnalytics = stored.word
+    ? buildMetricAnalytics(speedTimeline, "word", "correctWpm", {
+        total: stored.word.typedWords,
+        correct: stored.word.correctWords,
+        incorrect: stored.word.incorrectWords,
+        missing: stored.word.missingWords,
+        extra: stored.word.extraWords,
+      })
+    : null;
+
+  const characterAnalytics = stored.character
+    ? buildMetricAnalytics(speedTimeline, "character", "correctCpm", {
+        total: stored.character.typedCharacters,
+        correct: stored.character.correctCharacters,
+        incorrect: stored.character.incorrectCharacters,
+        missing: stored.character.missingCharacters,
+        extra: stored.character.extraCharacters,
+      })
+    : null;
+
+  return {
+    examType,
+    metricAvailability: {
+      word: Boolean(stored.word),
+      character: Boolean(stored.character),
+    },
+    intervalSeconds: longestInterval >= 1 ? Math.round(longestInterval) : 60,
+    totalDurationSeconds: nonNegative(elapsedSeconds),
+    speedTimeline,
+    wordAnalytics,
+    characterAnalytics,
+    activityAnalytics: buildActivityAnalytics({ word, character }),
+    insights: buildInsights(speedTimeline, wordAnalytics, characterAnalytics),
+    available: speedTimeline.length > 0,
+  };
+}
+
+/**
+ * Convert a stored TypingAnalytics document into the flat analytics shape
+ * consumed by buildTypingAnalyticsResponse() and the frontend.
+ */
+function toLegacyAnalytics(document) {
+  if (!document) return null;
+
+  const data = document.toObject ? document.toObject() : document;
+
+  const metricType =
+    data.examType === "HYBRID"
+      ? "WPM_AND_CPM"
+      : data.examType === "CHARACTER"
+        ? "CPM"
+        : "WPM";
+
+  if (!data.available || !data.speedTimeline?.length) {
+    return {
+      available: false,
+      intervalSeconds: data.intervalSeconds ?? 60,
+      metricType,
+      speedTimeline: [],
+      metricAvailability: data.metricAvailability ?? null,
+    };
+  }
+
+  const speedTimeline = data.speedTimeline.map((item) => ({
+    minute: item.minute ?? item.interval,
+    interval: item.interval,
+    startSeconds: item.startSeconds,
+    endSeconds: item.endSeconds,
+    intervalSeconds: item.intervalSeconds,
+
+    typedWords: item.word?.typedWords ?? undefined,
+    correctWords: item.word?.correctWords ?? undefined,
+    incorrectWords: item.word?.incorrectWords ?? undefined,
+    extraWords: item.word?.extraWords ?? undefined,
+    grossWpm: item.word?.grossWpm ?? undefined,
+    correctWpm: item.word?.correctWpm ?? undefined,
+    wordAccuracy: item.word?.accuracy ?? undefined,
+    cumulativeTypedWords: item.word?.cumulativeTypedWords ?? undefined,
+    cumulativeCorrectWords: item.word?.cumulativeCorrectWords ?? undefined,
+
+    typedCharacters: item.character?.typedCharacters ?? undefined,
+    correctCharacters: item.character?.correctCharacters ?? undefined,
+    incorrectCharacters: item.character?.incorrectCharacters ?? undefined,
+    extraCharacters: item.character?.extraCharacters ?? undefined,
+    grossCpm: item.character?.grossCpm ?? undefined,
+    correctCpm: item.character?.correctCpm ?? undefined,
+    characterAccuracy: item.character?.accuracy ?? undefined,
+    cumulativeTypedCharacters:
+      item.character?.cumulativeTypedCharacters ?? undefined,
+    cumulativeCorrectCharacters:
+      item.character?.cumulativeCorrectCharacters ?? undefined,
+
+    accuracy:
+      data.examType === "WORD"
+        ? (item.word?.accuracy ?? undefined)
+        : data.examType === "CHARACTER"
+          ? (item.character?.accuracy ?? undefined)
+          : undefined,
+  }));
+
   const analytics = {
     available: true,
-    intervalSeconds: 60,
+    intervalSeconds: data.intervalSeconds,
     metricType,
     speedTimeline,
+    metricAvailability: data.metricAvailability ?? null,
+    activity: data.activityAnalytics ?? null,
+    insights: data.insights ?? null,
   };
 
-  if (examType !== "CHARACTER") {
-    analytics.highestWpm = wordSummary?.highestWpm ?? null;
-    analytics.averageWpm = wordSummary?.averageWpm ?? null;
-    analytics.averageWordAccuracy = wordSummary?.averageAccuracy ?? null;
+  if (data.wordAnalytics) {
+    analytics.highestWpm = data.wordAnalytics.speed?.highest ?? null;
+    analytics.lowestWpm = data.wordAnalytics.speed?.lowest ?? null;
+    analytics.averageWpm = data.wordAnalytics.speed?.average ?? null;
+    analytics.averageWordAccuracy =
+      data.wordAnalytics.accuracy?.average ?? null;
+    analytics.wordConsistencyPercentage =
+      data.wordAnalytics.speed?.consistencyPercentage ?? null;
   }
 
-  if (examType !== "WORD") {
-    analytics.highestCpm = characterSummary?.highestCpm ?? null;
-    analytics.averageCpm = characterSummary?.averageCpm ?? null;
-
+  if (data.characterAnalytics) {
+    analytics.highestCpm = data.characterAnalytics.speed?.highest ?? null;
+    analytics.lowestCpm = data.characterAnalytics.speed?.lowest ?? null;
+    analytics.averageCpm = data.characterAnalytics.speed?.average ?? null;
     analytics.averageCharacterAccuracy =
-      characterSummary?.averageAccuracy ?? null;
+      data.characterAnalytics.accuracy?.average ?? null;
+    analytics.characterConsistencyPercentage =
+      data.characterAnalytics.speed?.consistencyPercentage ?? null;
   }
 
-  if (examType !== "HYBRID") {
+  if (data.examType !== "HYBRID") {
     analytics.averageAccuracy =
-      examType === "WORD"
-        ? (wordSummary?.averageAccuracy ?? null)
-        : (characterSummary?.averageAccuracy ?? null);
+      data.examType === "WORD"
+        ? (analytics.averageWordAccuracy ?? null)
+        : (analytics.averageCharacterAccuracy ?? null);
   }
 
   return analytics;
+}
+
+/**
+ * Kept for backwards compatibility: core result -> flat analytics shape.
+ */
+function buildTypingAnalytics(coreResult, examType, elapsedSeconds = 0) {
+  return toLegacyAnalytics(
+    buildTypingAnalyticsDocument(coreResult, examType, elapsedSeconds),
+  );
+}
+
+async function loadLegacyAnalytics(attemptId, fallback = null) {
+  const document = await TypingAnalytics.findOne({ attemptId }).lean();
+  return document ? toLegacyAnalytics(document) : fallback;
+}
+
+/**
+ * =========================================================
+ * WORD / CHARACTER DETAIL DOCUMENTS
+ * =========================================================
+ */
+
+function topFrequent(items, pick, field, limit = 10) {
+  const counts = new Map();
+
+  for (const item of items) {
+    const value = pick(item);
+    if (typeof value !== "string" || !value) continue;
+    counts.set(value, (counts.get(value) || 0) + 1);
+  }
+
+  return Array.from(counts, ([value, count]) => ({ [field]: value, count }))
+    .sort(
+      (a, b) =>
+        b.count - a.count || String(a[field]).localeCompare(String(b[field])),
+    )
+    .slice(0, limit);
+}
+
+function validIndex(item) {
+  return Number.isInteger(item?.index) && item.index >= 1;
+}
+
+function result_language_fallback(examCode) {
+  try {
+    return getExamConfig(examCode)?.language ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function resolveComparisonOptions(examCode, key) {
+  let config = {};
+
+  try {
+    config = getExamConfig(examCode) ?? {};
+  } catch {
+    config = {};
+  }
+
+  return { ...(config.counting ?? {}), ...(config[key] ?? {}) };
+}
+
+function buildWordResultDocument(word, context) {
+  const options = resolveComparisonOptions(context.examCode, "wordCounting");
+
+  const errors = {
+    incorrect: (word.errors?.incorrect ?? []).filter(validIndex),
+    missing: (word.errors?.missing ?? []).filter(validIndex),
+    extra: (word.errors?.extra ?? []).filter(validIndex),
+  };
+
+  const mapError = (error) => ({
+    index: error.index,
+    expected: error.expected ?? null,
+    typed: error.typed ?? null,
+    word: error.word ?? null,
+    expectedOffset: Number.isInteger(error.expectedPosition?.start)
+      ? error.expectedPosition.start
+      : null,
+    typedOffset: Number.isInteger(error.typedPosition?.start)
+      ? error.typedPosition.start
+      : null,
+  });
+
+  const expected = metricOrZero(word.expectedWords);
+  const typed = metricOrZero(word.typedWords);
+  const correct = metricOrZero(word.correctWords);
+  const incorrect = metricOrZero(word.incorrectWords);
+  const missing = metricOrZero(word.missingWords);
+  const extra = metricOrZero(word.extraWords);
+  const totalErrors = incorrect + missing + extra;
+
+  const completion =
+    expected > 0
+      ? roundTo(clampNumber(((correct + incorrect) / expected) * 100, 0, 100))
+      : 0;
+
+  // Position sections over the expected passage (1-based word indexes).
+  const sectionTotal = Math.min(4, expected);
+  const sections = [];
+
+  for (let section = 0; section < sectionTotal; section += 1) {
+    const start = Math.floor((section * expected) / sectionTotal);
+    const end = Math.floor(((section + 1) * expected) / sectionTotal);
+    const size = end - start;
+    if (size <= 0) continue;
+
+    const inSection = (error) => error.index > start && error.index <= end;
+    const sectionIncorrect = errors.incorrect.filter(inSection).length;
+    const sectionMissing = errors.missing.filter(inSection).length;
+    const sectionCorrect = Math.max(
+      0,
+      size - sectionIncorrect - sectionMissing,
+    );
+
+    sections.push({
+      section: section + 1,
+      startIndex: start + 1,
+      endIndex: end,
+      expectedWords: size,
+      typedWords: sectionCorrect + sectionIncorrect,
+      correctWords: sectionCorrect,
+      incorrectWords: sectionIncorrect,
+      missingWords: sectionMissing,
+      // Extra words have typed-text positions, not passage positions.
+      extraWords: 0,
+      accuracy: roundTo((sectionCorrect / size) * 100),
+    });
+  }
+
+  return {
+    attemptId: context.attemptId,
+    typingResultId: context.typingResultId,
+    userId: context.userId,
+    language: context.language,
+
+    comparison: {
+      caseSensitive: options.caseSensitive ?? false,
+      punctuationSensitive: options.punctuationSensitive ?? true,
+      whitespaceSensitive: options.whitespaceSensitive ?? false,
+      normalization: "NFC",
+    },
+
+    metrics: {
+      expectedWords: expected,
+      typedWords: typed,
+      correctWords: correct,
+      incorrectWords: incorrect,
+      missingWords: missing,
+      extraWords: extra,
+      completionPercentage: completion,
+      remainingPercentage: roundTo(100 - completion),
+    },
+
+    performance: {
+      accuracy: clampNumber(metricOrZero(word.accuracy), 0, 100),
+      grossWpm: metricOrZero(word.grossWpm),
+      correctWpm: metricOrZero(word.correctWpm),
+      elapsedSeconds: metricOrZero(word.elapsedSeconds),
+    },
+
+    errorMetrics: {
+      totalErrors,
+      errorRate:
+        Math.max(expected, typed) > 0
+          ? roundTo((totalErrors / Math.max(expected, typed)) * 100)
+          : 0,
+      incorrectCount: incorrect,
+      missingCount: missing,
+      extraCount: extra,
+    },
+
+    errors: {
+      incorrect: errors.incorrect.map(mapError),
+      missing: errors.missing.map(mapError),
+      extra: errors.extra.map(mapError),
+    },
+
+    frequentErrors: {
+      incorrect: topFrequent(errors.incorrect, (e) => e.expected, "word"),
+      missing: topFrequent(errors.missing, (e) => e.word, "word"),
+      extra: topFrequent(errors.extra, (e) => e.word, "word"),
+    },
+
+    positionAnalytics: { sectionCount: sections.length, sections },
+
+    isDemo: context.isDemo,
+    expiresAt: context.expiresAt,
+  };
+}
+
+function buildCharacterResultDocument(character, context) {
+  const options = resolveComparisonOptions(
+    context.examCode,
+    "characterCounting",
+  );
+
+  const text = character.textMetrics ?? {};
+  const accuracy = character.accuracyMetrics ?? {};
+  const speed = character.speedMetrics ?? {};
+  const errorMetrics = character.errorMetrics ?? {};
+  const distribution = errorMetrics.errorDistribution ?? {};
+
+  const errors = {
+    incorrect: (character.errors?.incorrect ?? []).filter(validIndex),
+    missing: (character.errors?.missing ?? []).filter(validIndex),
+    extra: (character.errors?.extra ?? []).filter(validIndex),
+  };
+
+  const mapError = (error) => ({
+    index: error.index,
+    expected: error.expected ?? null,
+    typed: error.typed ?? null,
+    character: error.character ?? null,
+    expectedOffset: Number.isInteger(error.expectedOffset)
+      ? error.expectedOffset
+      : null,
+    typedOffset: Number.isInteger(error.typedOffset) ? error.typedOffset : null,
+  });
+
+  const sections = (character.positionAnalytics?.sections ?? [])
+    .filter((section) => section.expectedCharacters > 0)
+    .map((section) => ({
+      section: section.section,
+      startIndex: section.startIndex,
+      endIndex: section.endIndex,
+      expectedCharacters: section.expectedCharacters,
+      typedCharacters:
+        (section.correctCharacters ?? 0) + (section.incorrectCharacters ?? 0),
+      correctCharacters: section.correctCharacters ?? 0,
+      incorrectCharacters: section.incorrectCharacters ?? 0,
+      missingCharacters: section.missingCharacters ?? 0,
+      extraCharacters: 0,
+      accuracy: section.accuracy,
+    }));
+
+  return {
+    attemptId: context.attemptId,
+    typingResultId: context.typingResultId,
+    userId: context.userId,
+    language: context.language,
+
+    unicode: {
+      normalization: "NFC",
+      segmentation: "GRAPHEME",
+      offsetUnit: "UTF16_CODE_UNIT",
+      countWhitespace: options.countWhitespace ?? true,
+      caseSensitive: options.caseSensitive ?? false,
+      punctuationSensitive: options.punctuationSensitive ?? true,
+    },
+
+    metrics: {
+      expectedCharacters: metricOrZero(text.expectedCharacters),
+      typedCharacters: metricOrZero(text.typedCharacters),
+      correctCharacters: metricOrZero(text.correctCharacters),
+      incorrectCharacters: metricOrZero(text.incorrectCharacters),
+      missingCharacters: metricOrZero(text.missingCharacters),
+      extraCharacters: metricOrZero(text.extraCharacters),
+      completionPercentage: clampNumber(
+        metricOrZero(text.completionPercentage),
+        0,
+        100,
+      ),
+      remainingPercentage: clampNumber(
+        metricOrZero(text.remainingPercentage),
+        0,
+        100,
+      ),
+    },
+
+    performance: {
+      accuracy: clampNumber(
+        metricOrZero(accuracy.expectedCharacterAccuracy),
+        0,
+        100,
+      ),
+      grossCpm: metricOrZero(speed.grossCpm),
+      correctCpm: metricOrZero(speed.correctCpm),
+      elapsedSeconds: metricOrZero(character.timeMetrics?.elapsedSeconds),
+    },
+
+    errorMetrics: {
+      totalErrors: metricOrZero(errorMetrics.totalErrors),
+      errorRate: metricOrZero(errorMetrics.errorRate),
+      substitutionCount: metricOrZero(errorMetrics.substitutionCount),
+      insertionCount: metricOrZero(errorMetrics.insertionCount),
+      deletionCount: metricOrZero(errorMetrics.deletionCount),
+      errorDistribution: {
+        substitution: metricOrZero(distribution.incorrect),
+        insertion: metricOrZero(distribution.extra),
+        deletion: metricOrZero(distribution.missing),
+      },
+    },
+
+    errors: {
+      incorrect: errors.incorrect.map(mapError),
+      missing: errors.missing.map(mapError),
+      extra: errors.extra.map(mapError),
+    },
+
+    frequentErrors: {
+      incorrect: topFrequent(errors.incorrect, (e) => e.typed, "character"),
+      missing: topFrequent(errors.missing, (e) => e.character, "character"),
+      extra: topFrequent(errors.extra, (e) => e.character, "character"),
+    },
+
+    positionAnalytics: { sectionCount: sections.length, sections },
+
+    isDemo: context.isDemo,
+    expiresAt: context.expiresAt,
+  };
+}
+
+/**
+ * Insert-once upsert keyed by attemptId. A retry or a concurrent request can
+ * never overwrite or duplicate an already stored document.
+ */
+async function upsertByAttempt(Model, attemptId, payload) {
+  const document = new Model(payload);
+  await document.validate();
+
+  const data = document.toObject();
+  delete data.attemptId;
+  delete data.createdAt;
+  delete data.updatedAt;
+
+  try {
+    await Model.updateOne(
+      { attemptId },
+      { $setOnInsert: data },
+      { upsert: true },
+    );
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+  }
+
+  return Model.findOne({ attemptId }).select("_id typingResultId").lean();
+}
+
+/**
+ * Persist TypingAnalytics + WordResult + CharacterResult for one attempt.
+ *
+ * Returns the TypingResult id every detail document points to, plus the
+ * detail ids that must be stored on TypingResult.details.
+ */
+async function persistDetailedResults({
+  core,
+  examType,
+  examCode,
+  language,
+  attemptId,
+  ownerId,
+  isDemo,
+  expiresAt,
+  elapsedSeconds,
+}) {
+  if (typeof language !== "string" || !language) {
+    throw new Error("language is required to store detailed results");
+  }
+
+  const word = core.word ?? core.hybrid?.word ?? null;
+  const character = core.character ?? core.hybrid?.character ?? null;
+
+  const base = {
+    attemptId,
+    userId: ownerId ?? null,
+    language,
+    isDemo,
+    expiresAt,
+  };
+
+  const analyticsDocument = buildTypingAnalyticsDocument(
+    core,
+    examType,
+    elapsedSeconds,
+  );
+
+  const analyticsRow = await upsertByAttempt(TypingAnalytics, attemptId, {
+    ...base,
+    ...analyticsDocument,
+    typingResultId: new mongoose.Types.ObjectId(),
+  });
+
+  // The first writer decides the TypingResult id (safe under retries).
+  const typingResultId = analyticsRow.typingResultId;
+  const context = { ...base, typingResultId, examCode };
+
+  const wordRow = word
+    ? await upsertByAttempt(
+        WordResult,
+        attemptId,
+        buildWordResultDocument(word, context),
+      )
+    : null;
+
+  const characterRow = character
+    ? await upsertByAttempt(
+        CharacterResult,
+        attemptId,
+        buildCharacterResultDocument(character, context),
+      )
+    : null;
+
+  return {
+    typingResultId,
+    details: {
+      wordResultId: wordRow?._id ?? null,
+      characterResultId: characterRow?._id ?? null,
+      analyticsId: analyticsRow._id,
+    },
+    analytics: toLegacyAnalytics(analyticsDocument),
+  };
+}
+
+/**
+ * Input-event failures must not discard an otherwise valid result: scoring
+ * depends only on typedText, so such a submission is re-run without events.
+ */
+function isInputEventError(error) {
+  return /input event|selection(Start|End)After/i.test(error?.message ?? "");
+}
+
+function isClientPayloadError(error) {
+  return (
+    (error instanceof TypeError || error instanceof RangeError) &&
+    /timeline|snapshot|elapsed|typedText|inputEvents|resource limit|too many/i.test(
+      error.message ?? "",
+    )
+  );
+}
+
+/**
+ * Explain why an input-event list does not replay to the submitted text.
+ * Stored on the result so a frontend bug can be traced from the data.
+ */
+function diagnoseInputEventReplay(events, finalText) {
+  let text = "";
+
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index] ?? {};
+    const { start, end, insertedText = "", deletedText = "" } = event;
+
+    if (!Number.isInteger(start) || !Number.isInteger(end) || end < start) {
+      return {
+        failedEventIndex: index,
+        sequence: event.sequence ?? null,
+        problem: "INVALID_OFFSETS",
+      };
+    }
+
+    if (start > text.length || end > text.length) {
+      return {
+        failedEventIndex: index,
+        sequence: event.sequence ?? null,
+        problem: "OFFSET_OUTSIDE_TEXT",
+        start,
+        end,
+        currentLength: text.length,
+      };
+    }
+
+    if (text.slice(start, end) !== deletedText) {
+      return {
+        failedEventIndex: index,
+        sequence: event.sequence ?? null,
+        problem: "DELETED_TEXT_MISMATCH",
+        expectedDeleted: text.slice(start, end).slice(0, 40),
+        receivedDeleted: String(deletedText).slice(0, 40),
+      };
+    }
+
+    text = text.slice(0, start) + insertedText + text.slice(end);
+  }
+
+  let at = 0;
+  while (
+    at < text.length &&
+    at < finalText.length &&
+    text[at] === finalText[at]
+  )
+    at += 1;
+
+  return {
+    problem: "FINAL_TEXT_MISMATCH",
+    replayedLength: text.length,
+    submittedLength: finalText.length,
+    firstDifferenceAt: at,
+    replayedSnippet: text.slice(Math.max(0, at - 15), at + 25),
+    submittedSnippet: finalText.slice(Math.max(0, at - 15), at + 25),
+  };
+}
+
+function toDetailRecord(unit, type, item) {
+  const content = unit === "WORD" ? item.word : item.character;
+
+  const expected =
+    type === "incorrect"
+      ? (item.expected ?? null)
+      : type === "missing"
+        ? (content ?? null)
+        : null;
+
+  const typed =
+    type === "incorrect"
+      ? (item.typed ?? null)
+      : type === "extra"
+        ? (content ?? null)
+        : null;
+
+  const span = (offset, text) =>
+    Number.isInteger(offset)
+      ? { start: offset, end: offset + String(text ?? "").length }
+      : null;
+
+  return {
+    unit,
+    type,
+    index: item.index,
+    expected,
+    typed,
+    expectedPosition: span(item.expectedOffset, expected),
+    typedPosition: span(item.typedOffset, typed),
+  };
 }
 
 /**
@@ -1576,6 +2501,14 @@ export async function submitAttempt(req, res) {
               existingResult.officialCalculationAvailable ?? false,
             reason: existingResult.officialCalculationReason ?? null,
           },
+
+          coreMetrics: getCompactCoreMetrics(
+            existingResult.toObject
+              ? existingResult.toObject().coreResult
+              : existingResult.coreResult,
+            existingResult.examType,
+          ),
+          details: existingResult.details ?? null,
         },
 
         idempotent: true,
@@ -1623,7 +2556,16 @@ export async function submitAttempt(req, res) {
     return fail(res, 500, "Exam type is not configured correctly.");
   }
 
-  if (!exam.language) {
+  // Resolve the language once; every record written below uses this value.
+  const examLanguage = String(
+    exam.textMetadata.language ||
+      passage.language ||
+      result_language_fallback(examCode),
+  )
+    .trim()
+    .toLowerCase();
+
+  if (!examLanguage) {
     return fail(res, 500, "Exam language is not configured correctly.");
   }
 
@@ -1771,22 +2713,56 @@ export async function submitAttempt(req, res) {
   // PART 1: CORE RESULT
   // --------------------------------------------------
 
-  const core = calculateCoreResultByType({
-    examCode,
-    examType: exam.examType,
-    language: exam.language,
+  const runCoreCalculation = (events) =>
+    calculateCoreResultByType({
+      examCode,
+      examType: exam.examType,
+      language: examLanguage,
 
-    expectedText: attempt.originalText,
-    typedText: finalTypedText,
+      expectedText: attempt.originalText,
+      typedText: finalTypedText,
 
-    elapsedSeconds: elapsed,
+      elapsedSeconds: elapsed,
 
-    // Normalized cumulative snapshots.
-    performanceTimeline: finalizedPerformanceTimeline,
+      // Normalized cumulative snapshots.
+      performanceTimeline: finalizedPerformanceTimeline,
 
-    // Original frontend editing-event data.
-    inputEvents: finalizedInputEvents,
-  });
+      // Original frontend editing-event data.
+      inputEvents: events,
+    });
+
+  const inputEventsInfo = {
+    status: finalizedInputEvents.length ? "VERIFIED" : "NOT_PROVIDED",
+    count: finalizedInputEvents.length,
+    reason: null,
+  };
+
+  let core;
+
+  try {
+    try {
+      core = runCoreCalculation(finalizedInputEvents);
+    } catch (error) {
+      // Scoring depends only on typedText, so unusable edit events must not
+      // discard the result. Re-run without them and record why.
+      if (finalizedInputEvents.length && isInputEventError(error)) {
+        inputEventsInfo.status = "REJECTED";
+        inputEventsInfo.reason = error.message;
+        inputEventsInfo.diagnostics = diagnoseInputEventReplay(
+          finalizedInputEvents,
+          finalTypedText,
+        );
+        core = runCoreCalculation([]);
+      } else {
+        throw error;
+      }
+    }
+  } catch (error) {
+    if (isClientPayloadError(error)) {
+      return fail(res, 400, error.message);
+    }
+    throw error;
+  }
 
   if (!core) {
     return fail(res, 500, "Core typing calculation failed.");
@@ -2149,7 +3125,6 @@ export async function submitAttempt(req, res) {
   // PART 3: BUILD ANALYTICS
   // --------------------------------------------------
 
-  const analytics = buildTypingAnalytics(core, exam.examType);
   const expiresAt = isDemo ? demoResultExpiry() : null;
 
   // --------------------------------------------------
@@ -2199,10 +3174,40 @@ export async function submitAttempt(req, res) {
   // CREATE RESULT
   // --------------------------------------------------
 
+  // Store WordResult / CharacterResult / TypingAnalytics first so the
+  // TypingResult is only ever created with valid detail references. All
+  // writes are insert-once, so a retried submit is safe.
+  let persisted;
+
+  try {
+    persisted = await persistDetailedResults({
+      core,
+      examType: exam.examType,
+      examCode,
+      language: examLanguage,
+      attemptId: attempt._id,
+      ownerId: isDemo ? null : authenticatedUserId,
+      isDemo,
+      expiresAt,
+      elapsedSeconds: elapsed,
+    });
+  } catch (error) {
+    // Express 4 does not catch async errors; without this the process dies.
+    console.error("[submitAttempt] detail persistence failed:", error);
+    return fail(
+      res,
+      500,
+      `Failed to store detailed result: ${error?.message ?? "unknown error"}`,
+    );
+  }
+
+  const analytics = persisted.analytics;
+
   let result;
 
   try {
     result = await TypingResult.create({
+      _id: persisted.typingResultId,
       userId: isDemo ? null : authenticatedUserId,
 
       attemptId: attempt._id,
@@ -2218,12 +3223,12 @@ export async function submitAttempt(req, res) {
         ? null
         : (rawExamResult?.test?.categoryGroup ?? null),
 
-      language: exam.language,
+      language: examLanguage,
       elapsedSeconds: elapsed,
 
       coreResult: buildStoredCoreResult(core),
+      details: persisted.details,
       officialResult: examResult,
-      analytics,
 
       officialCalculationAvailable:
         examResult.verification.officialCalculationAvailable,
@@ -2269,6 +3274,8 @@ export async function submitAttempt(req, res) {
           }
         : null,
 
+      metadata: { inputEvents: inputEventsInfo },
+
       calculation: {
         calculatedAt: new Date(),
       },
@@ -2292,6 +3299,7 @@ export async function submitAttempt(req, res) {
   // --------------------------------------------------
 
   const officialResult = result.officialResult ?? {};
+  const resultData = result.toObject ? result.toObject() : result;
 
   return ok(
     res,
@@ -2314,6 +3322,15 @@ export async function submitAttempt(req, res) {
             result.officialCalculationAvailable ?? false,
           reason: result.officialCalculationReason ?? null,
         },
+
+        // WORD exams return both the word and the character result.
+        coreMetrics: getCompactCoreMetrics(
+          resultData.coreResult,
+          resultData.examType,
+        ),
+        details: resultData.details ?? null,
+        analyticsAvailable: analytics?.available ?? false,
+        inputEvents: resultData.metadata?.inputEvents ?? inputEventsInfo,
       },
 
       idempotent: false,
@@ -2395,7 +3412,7 @@ export async function getStoredResultAnalytics(req, res) {
     isDemo,
     ...(isDemo ? { expiresAt: { $gt: new Date() } } : {}),
   })
-    .select("_id attemptId analytics")
+    .select("_id attemptId")
     .lean();
 
   if (!result) {
@@ -2405,7 +3422,7 @@ export async function getStoredResultAnalytics(req, res) {
   return ok(res, {
     attemptId: result.attemptId,
     resultId: result._id,
-    analytics: result.analytics ?? null,
+    analytics: await loadLegacyAnalytics(result.attemptId),
   });
 }
 
@@ -2430,6 +3447,8 @@ export async function getResultAnalytics(req, res) {
   if (!result) {
     return fail(res, 404, "Result not found.");
   }
+
+  result.analytics = await loadLegacyAnalytics(result.attemptId, null);
 
   return ok(res, {
     analytics: buildTypingAnalyticsResponse(result),
@@ -2464,16 +3483,63 @@ export async function getResultDetails(req, res) {
     return fail(res, 400, "Invalid result detail type.");
   }
 
-  const pipeline = buildResultDetailsPipeline({
+  const owned = await TypingResult.findOne({
     attemptId: attempt._id,
     userId: isDemo ? null : userId(req),
     isDemo,
-    type,
-    skip: (page - 1) * limit,
-    limit,
-  });
+    ...(isDemo ? { expiresAt: { $gt: new Date() } } : {}),
+  })
+    .select("_id examType")
+    .lean();
 
-  const [result] = await TypingResult.aggregate(pipeline);
+  if (!owned) {
+    return fail(res, 404, "Result not found.");
+  }
+
+  // Error records live in WordResult / CharacterResult. WORD and HYBRID
+  // exams return word and character records together.
+  const [wordDocument, characterDocument] = await Promise.all([
+    WordResult.findOne({ attemptId: attempt._id })
+      .select(`errors.${type}`)
+      .lean(),
+    CharacterResult.findOne({ attemptId: attempt._id })
+      .select(`errors.${type}`)
+      .lean(),
+  ]);
+
+  let result;
+
+  if (wordDocument || characterDocument) {
+    const byIndex = (a, b) => a.index - b.index;
+
+    const records = [
+      ...[...(wordDocument?.errors?.[type] ?? [])]
+        .sort(byIndex)
+        .map((item) => toDetailRecord("WORD", type, item)),
+      ...[...(characterDocument?.errors?.[type] ?? [])]
+        .sort(byIndex)
+        .map((item) => toDetailRecord("CHARACTER", type, item)),
+    ];
+
+    const skip = (page - 1) * limit;
+
+    result = {
+      total: records.length,
+      records: records.slice(skip, skip + limit),
+    };
+  } else {
+    // Results stored before detail documents existed.
+    [result] = await TypingResult.aggregate(
+      buildResultDetailsPipeline({
+        attemptId: attempt._id,
+        userId: isDemo ? null : userId(req),
+        isDemo,
+        type,
+        skip: (page - 1) * limit,
+        limit,
+      }),
+    );
+  }
 
   if (!result) {
     return fail(res, 404, "Result not found.");

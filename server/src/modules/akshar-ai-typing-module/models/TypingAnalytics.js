@@ -545,7 +545,7 @@ const typingAnalyticsSchema = new Schema(
 
     language: {
       type: String,
-      required: true,
+      required: false,
       trim: true,
       lowercase: true,
       index: true,

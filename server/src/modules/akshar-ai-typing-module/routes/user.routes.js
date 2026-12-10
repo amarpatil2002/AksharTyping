@@ -30,6 +30,8 @@ const router = Router();
 // Active exams
 router.get("/exams", controller.listActiveExams);
 
+router.get("/exams/:examId", controller.getExamDetails);
+
 // Exam specifications
 router.get("/exams/exam-specifications", controller.getExamSpecifications);
 

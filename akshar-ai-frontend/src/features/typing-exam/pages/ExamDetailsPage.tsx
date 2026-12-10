@@ -1,491 +1,567 @@
-import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+
+import { typingExamApi } from "../api/typingExam.api";
 import {
-  ArrowRight,
-  BookOpen,
-  CheckCircle2,
-  Clock3,
-  ExternalLink,
-  Info,
-  ListChecks,
-  Target,
-  Trophy,
-} from "lucide-react";
+  Badge,
+  BulletList,
+  ErrorState,
+  Fact,
+  Section,
+  SkeletonBlock,
+} from "../components/ui";
+import { useAsync } from "../hooks/useAsync";
+import { typingRoutes } from "../routes/typing.routes";
+import type {
+  ExamSpecification,
+  TypingPassage,
+} from "../types/typingExam.types";
+import {
+  capitalize,
+  countWords,
+  formatDuration,
+  formatMode,
+  formatSpeed,
+  getErrorMessage,
+  isNotFound,
+} from "../utils/typingExam.utils";
 
-import { ErrorState, LoadingState } from "../components/AsyncState";
-import { useAsyncData } from "../hooks/useAsyncData";
-import { typingExamApi } from "../services/typingExamApi";
-import type { ExamSpecification } from "../types/typingExam.types";
-import { formatDuration, formatLanguage, formatScope } from "../utils/format";
+const RULE_TONE = {
+  REQUIRED: "blue",
+  ALLOWED: "green",
+  NOT_ALLOWED: "red",
+  OPTIONAL: "neutral",
+} as const;
 
-type Tab = "overview" | "rules" | "pattern" | "faqs" | "sources";
+const RULE_LABEL: Record<string, string> = {
+  REQUIRED: "Required",
+  ALLOWED: "Allowed",
+  NOT_ALLOWED: "Not allowed",
+  OPTIONAL: "Optional",
+};
 
-export function ExamDetailsPage() {
-  const { examId = "" } = useParams();
+export default function ExamDetailPage() {
+  const { examId = "" } = useParams<{ examId: string }>();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<Tab>("overview");
 
-  const {
-    data: specification,
-    loading,
-    error,
-  } = useAsyncData(() => typingExamApi.getExamSpecification(examId), [examId]);
+  // Specification + passages are fetched in parallel.
+  const { data, loading, error, reload } = useAsync(
+    (signal) => typingExamApi.getExamStartData(examId, { signal }),
+    [examId],
+  );
 
-  const exam = specification?.exam ?? null;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
 
-  if (loading) {
+  useEffect(() => {
+    setSelectedId(null);
+    setStartError(null);
+  }, [examId]);
+
+  const passages = data?.passages ?? [];
+
+  const wordCounts = useMemo(
+    () =>
+      new Map(
+        passages.map((passage) => [
+          passage._id,
+          passage.wordCount ?? countWords(passage.text),
+        ]),
+      ),
+    [passages],
+  );
+
+  const activePassageId =
+    selectedId && passages.some((passage) => passage._id === selectedId)
+      ? selectedId
+      : (passages[0]?._id ?? null);
+
+  async function handleStart() {
+    if (!data || !activePassageId || starting) return;
+
+    const passage = passages.find((item) => item._id === activePassageId);
+    if (!passage) return;
+
+    setStarting(true);
+    setStartError(null);
+
+    try {
+      const attempt = await typingExamApi.startAttempt({
+        examId: data.exam._id,
+        passageId: passage._id,
+      });
+
+      if (!attempt.attemptId) {
+        throw new Error("The attempt could not be started.");
+      }
+
+      // Pass what the test page already knows so it does not refetch.
+      navigate(typingRoutes.attempt(attempt.attemptId), {
+        state: {
+          attempt,
+          exam: data.exam,
+          specification: data.specification,
+          timing: data.timing,
+          passage,
+        },
+      });
+    } catch (startFailure) {
+      setStartError(
+        getErrorMessage(startFailure, "Could not start the exam. Try again."),
+      );
+      setStarting(false);
+    }
+  }
+
+  if (loading) return <DetailSkeleton />;
+
+  if (error != null) {
     return (
-      <>
-        <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
-          <LoadingState label="Loading exam details..." />
-        </main>
-      </>
+      <main className="mx-auto max-w-3xl px-4 py-10">
+        <BackLink />
+        {isNotFound(error) ? (
+          <ErrorState
+            title="Exam not found"
+            message="This exam is not available or has not been published yet."
+          />
+        ) : (
+          <ErrorState
+            message={getErrorMessage(error, "Could not load this exam.")}
+            onRetry={reload}
+          />
+        )}
+      </main>
     );
   }
 
-  if (error) {
-    return (
-      <>
-        <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
-          <ErrorState message={error} />
-        </main>
-      </>
-    );
-  }
+  if (!data) return null;
 
-  if (!exam) {
-    return (
-      <>
-        <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
-          <ErrorState message="Exam not found in the active catalogue." />
-        </main>
-      </>
-    );
-  }
-
-  const spec = specification as ExamSpecification | null;
-  const speed = spec?.speedRequirements?.[0]?.speed;
-  const duration =
-    spec?.speedRequirements?.[0]?.durationSeconds ?? exam.durationSeconds;
-
-  const tabs: { id: Tab; label: string }[] = [
-    { id: "overview", label: "Overview" },
-    { id: "rules", label: "Rules & Instructions" },
-    { id: "pattern", label: "Pattern & Marks" },
-    { id: "faqs", label: "FAQs" },
-    { id: "sources", label: "Official Sources" },
-  ];
-
-  const highlights = [
-    {
-      icon: Clock3,
-      value: formatDuration(duration),
-      label: "Duration",
-    },
-    {
-      icon: Target,
-      value: speed?.value
-        ? `${speed.value} ${speed.unit || "WPM"}`
-        : "See rules",
-      label: "Speed requirement",
-    },
-    {
-      icon: Trophy,
-      value: spec?.quickFacts?.nature || "See specification",
-      label: "Test nature",
-    },
-    {
-      icon: ListChecks,
-      value: spec?.status || "Not published",
-      label: "Specification",
-    },
-  ];
+  const { exam, specification, timing } = data;
+  const { quickFacts, typingRules } = specification;
+  const mode = formatMode(specification.qualification.mode);
+  const hasExtraTime = timing.compensatoryTimeSeconds > 0;
 
   return (
-    <div className="min-h-screen bg-[#f6f9ff] text-slate-900">
+    <main className="mx-auto max-w-6xl px-4 py-8">
+      <BackLink />
 
-      <main className="mx-auto max-w-7xl px-4 py-3 sm:px-6 sm:py-4 lg:px-8">
-        {/* Breadcrumb */}
-        <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold text-slate-500">
-          <button
-            type="button"
-            onClick={() => navigate("/typing-exams")}
-            className="transition hover:text-blue-700"
-          >
-            Typing Exams
-          </button>
+      <header className="mb-6">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="blue">{capitalize(exam.textMetadata.language)}</Badge>
+          {mode && <Badge>{mode}</Badge>}
+          <Badge>{exam.authority}</Badge>
+        </div>
+        <h1 className="mt-3 text-2xl font-bold text-gray-900">
+          {quickFacts.officialName || exam.name}
+        </h1>
+        {quickFacts.description && (
+          <p className="mt-2 max-w-3xl text-sm text-gray-600">
+            {quickFacts.description}
+          </p>
+        )}
+      </header>
 
-          <span className="text-slate-300">/</span>
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        {/* ---------------- Specification ---------------- */}
+        <div className="space-y-5">
+          <Section id="quick-facts" title="Quick facts">
+            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+              <Fact label="Post" value={exam.post} />
+              <Fact label="Level" value={quickFacts.examLevel} />
+              <Fact label="Nature" value={quickFacts.nature} />
+              <Fact
+                label="Duration"
+                value={formatDuration(timing.durationSeconds)}
+              />
+              {hasExtraTime && (
+                <Fact
+                  label="With extra time"
+                  value={formatDuration(timing.durationWithCompensatorySeconds)}
+                />
+              )}
+              <Fact
+                label="Passage length"
+                value={
+                  typingRules.passageWordCount != null
+                    ? `${typingRules.passageWordCount} words`
+                    : null
+                }
+              />
+              <Fact
+                label="Keyboard layout"
+                value={typingRules.keyboardLayout}
+              />
+              <Fact label="Font" value={typingRules.fontFamily} />
+              <Fact label="Maximum marks" value={quickFacts.maximumMarks} />
+              <Fact
+                label="Minimum passing marks"
+                value={quickFacts.minimumPassingMarks}
+              />
+            </dl>
+          </Section>
 
-          <span className="text-slate-800">Exam Details</span>
+          {specification.speedRequirements.length > 0 && (
+            <Section id="speed" title="Speed requirement">
+              <ul className="space-y-3">
+                {specification.speedRequirements.map((item, index) => (
+                  <li
+                    key={`${item.post}-${item.language}-${index}`}
+                    className="rounded-lg bg-gray-50 p-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-lg font-semibold text-gray-900">
+                        {formatSpeed(item.speed)}
+                      </span>
+                      <Badge
+                        tone={
+                          item.purpose === "FULL_MARKS_BENCHMARK"
+                            ? "amber"
+                            : "green"
+                        }
+                      >
+                        {item.purpose === "FULL_MARKS_BENCHMARK"
+                          ? "Full-marks benchmark"
+                          : "Pass speed"}
+                      </Badge>
+                    </div>
+                    {item.description && (
+                      <p className="mt-1 text-sm text-gray-600">
+                        {item.description}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
+          <QualificationSection specification={specification} />
+          <ScoringSection specification={specification} />
+          <ErrorCountingSection specification={specification} />
+
+          {specification.interfaceRules.length > 0 && (
+            <Section id="rules" title="Test screen rules">
+              <ul className="divide-y divide-gray-100">
+                {specification.interfaceRules.map((rule) => (
+                  <li
+                    key={rule.feature}
+                    className="flex items-start justify-between gap-3 py-2"
+                  >
+                    <div>
+                      <p className="text-sm font-medium text-gray-900">
+                        {rule.feature}
+                      </p>
+                      {rule.description && (
+                        <p className="text-sm text-gray-600">
+                          {rule.description}
+                        </p>
+                      )}
+                    </div>
+                    <Badge
+                      tone={
+                        RULE_TONE[rule.status as keyof typeof RULE_TONE] ??
+                        "neutral"
+                      }
+                    >
+                      {RULE_LABEL[rule.status] ?? rule.status}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
+          {specification.instructions.length > 0 && (
+            <Section id="instructions" title="Instructions">
+              <ol className="list-decimal space-y-1.5 pl-5 text-sm text-gray-700">
+                {specification.instructions.map((text, index) => (
+                  <li key={`${index}-${text}`}>{text}</li>
+                ))}
+              </ol>
+            </Section>
+          )}
+
+          {specification.officialSources.length > 0 && (
+            <Section id="sources" title="Official sources">
+              <ul className="space-y-1.5 text-sm">
+                {specification.officialSources.map((source) => (
+                  <li key={source.url}>
+                    <a
+                      href={source.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-600 hover:underline"
+                    >
+                      {source.title}
+                    </a>
+                    {source.type && (
+                      <span className="ml-2 text-gray-500">
+                        ({source.type})
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
         </div>
 
-        {/* Exam Header */}
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-            <div className="flex min-w-0 items-start gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-sm font-black text-blue-700">
-                {exam.authority.slice(0, 3).toUpperCase()}
-              </div>
+        {/* ---------------- Passages and start ---------------- */}
+        <aside className="lg:sticky lg:top-6 lg:self-start">
+          <div className="rounded-xl border border-gray-200 bg-white p-5">
+            <h2 className="text-base font-semibold text-gray-900">
+              Choose a passage
+            </h2>
+            <p className="mt-1 text-sm text-gray-600">
+              {passages.length > 0
+                ? `${passages.length} passage${passages.length === 1 ? "" : "s"} available for this exam.`
+                : "No passages are available for this exam yet."}
+            </p>
 
-              <div className="min-w-0">
-                <h1 className="text-lg font-black tracking-tight text-slate-950 sm:text-xl">
-                  {exam.name}
-                </h1>
+            {passages.length > 0 && (
+              <fieldset className="mt-4 max-h-96 space-y-2 overflow-y-auto pr-1">
+                <legend className="sr-only">Passages</legend>
+                {passages.map((passage) => (
+                  <PassageOption
+                    key={passage._id}
+                    passage={passage}
+                    words={wordCounts.get(passage._id) ?? 0}
+                    selected={passage._id === activePassageId}
+                    onSelect={() => setSelectedId(passage._id)}
+                  />
+                ))}
+              </fieldset>
+            )}
 
-                <p className="mt-0.5 text-xs font-medium text-slate-500">
-                  {exam.authority} · {exam.post}
-                </p>
-
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {[
-                    formatScope(exam.scope),
-                    exam.state,
-                    formatLanguage(exam.language),
-                    "Word Typing",
-                  ]
-                    .filter(Boolean)
-                    .map((tag) => (
-                      <span
-                        key={tag}
-                        className="rounded-md bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-700"
-                      >
-                        {tag}
-                      </span>
-                    ))}
-                </div>
-              </div>
-            </div>
+            {startError && (
+              <p role="alert" className="mt-3 text-sm text-red-700">
+                {startError}
+              </p>
+            )}
 
             <button
               type="button"
-              onClick={() =>
-                navigate(
-                  `/typing-exams/${encodeURIComponent(exam._id)}/passages`,
-                )
-              }
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-xs font-bold text-white transition hover:bg-blue-700"
+              onClick={handleStart}
+              disabled={!activePassageId || starting}
+              className="mt-4 w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
             >
-              <BookOpen className="h-4 w-4" />
-              Select Passage
-              <ArrowRight className="h-4 w-4" />
+              {starting ? "Starting..." : "Start exam"}
             </button>
+            <p className="mt-2 text-center text-xs text-gray-500">
+              Timer: {formatDuration(timing.durationSeconds)}
+            </p>
           </div>
+        </aside>
+      </div>
+    </main>
+  );
+}
 
-          {/* Tabs */}
-          <nav className="mt-4 flex gap-5 overflow-x-auto border-b border-slate-200">
-            {tabs.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`whitespace-nowrap border-b-2 px-1 pb-2.5 text-xs font-bold transition ${
-                  tab === item.id
-                    ? "border-blue-600 text-blue-700"
-                    : "border-transparent text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
+// ======================================================
+// Pieces
+// ======================================================
 
-          {/* Tab Content */}
-          <div className="pt-4">
-            {/* Overview */}
-            {tab === "overview" && (
-              <div className="grid gap-3 lg:grid-cols-[1.1fr_.9fr]">
-                <div className="rounded-lg border border-slate-200 p-4">
-                  <h2 className="text-sm font-extrabold text-slate-900">
-                    Exam Overview
-                  </h2>
+function BackLink() {
+  return (
+    <Link
+      to={typingRoutes.examList}
+      className="mb-4 inline-block text-sm text-blue-600 hover:underline"
+    >
+      Back to all exams
+    </Link>
+  );
+}
 
-                  <dl className="mt-3 grid gap-2.5 text-xs sm:grid-cols-2">
-                    {[
-                      ["Authority", exam.authority],
-                      ["Scope", formatScope(exam.scope)],
-                      ["State", exam.state || "All India"],
-                      ["Post", exam.post],
-                      ["Language", formatLanguage(exam.language)],
-                      ["Exam type", exam.examType],
-                      ["Duration", formatDuration(duration)],
-                      ["Specification status", spec?.status || "Not published"],
-                    ].map(([label, value]) => (
-                      <div
-                        key={label}
-                        className="flex justify-between gap-3 border-b border-slate-100 pb-2"
-                      >
-                        <dt className="text-slate-500">{label}</dt>
-                        <dd className="text-right font-bold text-slate-800">
-                          {value}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
+function PassageOption({
+  passage,
+  words,
+  selected,
+  onSelect,
+}: {
+  passage: TypingPassage;
+  words: number;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const preview =
+    passage.text.length > 130
+      ? `${passage.text.slice(0, 130)}...`
+      : passage.text;
 
-                  {spec?.quickFacts?.officialName && (
-                    <p className="mt-3 rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">
-                      {spec.quickFacts.officialName}
-                    </p>
-                  )}
-                </div>
+  return (
+    <label
+      className={`block cursor-pointer rounded-lg border p-3 text-sm ${
+        selected
+          ? "border-blue-600 bg-blue-50"
+          : "border-gray-200 hover:bg-gray-50"
+      }`}
+    >
+      <input
+        type="radio"
+        name="passage"
+        checked={selected}
+        onChange={onSelect}
+        className="sr-only"
+      />
+      <span className="flex items-start justify-between gap-2">
+        <span className="font-medium text-gray-900">{passage.title}</span>
+        <span className="shrink-0 text-xs text-gray-500">{words} words</span>
+      </span>
+      <span className="mt-1 block text-xs text-gray-600">{preview}</span>
+      {passage.guestAccess && (
+        <span className="mt-2 inline-block">
+          <Badge tone="green">Free to try</Badge>
+        </span>
+      )}
+    </label>
+  );
+}
 
-                <div className="rounded-lg border border-blue-100 bg-blue-50/50 p-4">
-                  <h2 className="text-sm font-extrabold text-slate-900">
-                    Key Highlights
-                  </h2>
+function QualificationSection({
+  specification,
+}: {
+  specification: ExamSpecification;
+}) {
+  const { qualification } = specification;
+  const hasContent =
+    qualification.description ||
+    qualification.minimumMarks != null ||
+    qualification.minimumCorrectWords != null ||
+    qualification.maximumErrorPercentage != null ||
+    qualification.notes.length > 0;
 
-                  <div className="mt-3 grid grid-cols-2 gap-2">
-                    {highlights.map((item) => {
-                      const Icon = item.icon;
+  if (!hasContent) return null;
 
-                      return (
-                        <div
-                          key={item.label}
-                          className="rounded-lg border border-blue-100 bg-white p-3"
-                        >
-                          <Icon className="h-4 w-4 text-blue-600" />
+  return (
+    <Section id="qualification" title="How to qualify">
+      {qualification.description && (
+        <p className="mb-3 text-sm text-gray-700">
+          {qualification.description}
+        </p>
+      )}
+      <dl className="mb-3 grid grid-cols-2 gap-4 sm:grid-cols-3">
+        <Fact label="Minimum marks" value={qualification.minimumMarks} />
+        <Fact
+          label="Minimum correct words"
+          value={qualification.minimumCorrectWords}
+        />
+        <Fact
+          label="Maximum errors"
+          value={
+            qualification.maximumErrorPercentage != null
+              ? `${qualification.maximumErrorPercentage}%`
+              : null
+          }
+        />
+      </dl>
+      <BulletList items={qualification.notes} />
+    </Section>
+  );
+}
 
-                          <p className="mt-2 text-sm font-black text-slate-900">
-                            {item.value}
-                          </p>
+function ScoringSection({
+  specification,
+}: {
+  specification: ExamSpecification;
+}) {
+  const { scoring } = specification;
+  if (!scoring.enabled) return null;
 
-                          <p className="mt-0.5 text-[10px] font-semibold text-slate-500">
-                            {item.label}
-                          </p>
-                        </div>
-                      );
-                    })}
-                  </div>
+  return (
+    <Section id="scoring" title="How marks are calculated">
+      {scoring.formula && (
+        <p className="rounded-lg bg-gray-50 px-3 py-2 font-mono text-sm text-gray-900">
+          {scoring.formula}
+        </p>
+      )}
+      {scoring.formulaDescription && (
+        <p className="mt-2 text-sm text-gray-700">
+          {scoring.formulaDescription}
+        </p>
+      )}
+      {scoring.calculationSteps.length > 0 && (
+        <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-gray-700">
+          {scoring.calculationSteps.map((step, index) => (
+            <li key={`${index}-${step}`}>{step}</li>
+          ))}
+        </ol>
+      )}
+      {scoring.example.explanation && (
+        <p className="mt-3 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+          Example: {scoring.example.explanation}
+        </p>
+      )}
+      <div className="mt-3">
+        <BulletList items={scoring.notes} />
+      </div>
+    </Section>
+  );
+}
 
-                  {spec?.errorCounting?.notes?.length ? (
-                    <p className="mt-3 flex gap-2 rounded-lg bg-white p-3 text-xs leading-5 text-slate-600">
-                      <Info className="h-4 w-4 shrink-0 text-blue-600" />
-                      {spec.errorCounting.notes[0]}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-            )}
+function ErrorCountingSection({
+  specification,
+}: {
+  specification: ExamSpecification;
+}) {
+  const { errorCounting } = specification;
+  const hasContent =
+    errorCounting.fullMistakes.length > 0 ||
+    errorCounting.halfMistakes.length > 0 ||
+    errorCounting.notes.length > 0 ||
+    !!errorCounting.formulaDescription;
 
-            {/* Rules */}
-            {tab === "rules" && (
-              <div className="space-y-3">
-                <div className="rounded-lg border border-slate-200 p-4">
-                  <h2 className="text-sm font-extrabold text-slate-900">
-                    Rules & Instructions
-                  </h2>
+  if (!hasContent) return null;
 
-                  <ul className="mt-3 space-y-2.5">
-                    {(spec?.instructions ?? []).map((instruction, index) => (
-                      <li
-                        key={index}
-                        className="flex gap-2.5 text-xs leading-5 text-slate-600"
-                      >
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                        {instruction}
-                      </li>
-                    ))}
-                  </ul>
-
-                  {!spec?.instructions?.length && (
-                    <p className="mt-3 text-xs text-slate-500">
-                      No instructions have been published for this examination.
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-lg border border-slate-200 p-4">
-                  <h2 className="text-sm font-extrabold text-slate-900">
-                    Interface Rules
-                  </h2>
-
-                  <div className="mt-3 divide-y divide-slate-100">
-                    {(spec?.interfaceRules ?? []).map((rule, index) => (
-                      <div
-                        key={index}
-                        className="grid gap-1 py-3 sm:grid-cols-[180px_130px_1fr]"
-                      >
-                        <p className="text-xs font-bold text-slate-800">
-                          {rule.feature}
-                        </p>
-
-                        <p className="text-xs font-extrabold text-blue-700">
-                          {rule.status}
-                        </p>
-
-                        <p className="text-xs leading-5 text-slate-500">
-                          {rule.description}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Pattern and Marks */}
-            {tab === "pattern" && (
-              <div className="space-y-3">
-                <div className="rounded-lg border border-slate-200 p-4">
-                  <h2 className="text-sm font-extrabold text-slate-900">
-                    Speed Requirements
-                  </h2>
-
-                  <div className="mt-3 overflow-x-auto">
-                    <table className="w-full min-w-[520px] text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-500">
-                        <tr>
-                          <th className="p-3">Post</th>
-                          <th className="p-3">Language</th>
-                          <th className="p-3">Test</th>
-                          <th className="p-3">Speed</th>
-                          <th className="p-3">Duration</th>
-                        </tr>
-                      </thead>
-
-                      <tbody>
-                        {(spec?.speedRequirements ?? []).map((row, index) => (
-                          <tr key={index} className="border-t border-slate-100">
-                            <td className="p-3 font-bold">
-                              {row.post || exam.post}
-                            </td>
-
-                            <td className="p-3 capitalize">
-                              {row.language || exam.language}
-                            </td>
-
-                            <td className="p-3">{row.testType || "Typing"}</td>
-
-                            <td className="p-3 font-bold text-blue-700">
-                              {row.speed?.value
-                                ? `${row.speed.value} ${row.speed.unit}`
-                                : "Not specified"}
-                            </td>
-
-                            <td className="p-3">
-                              {formatDuration(
-                                row.durationSeconds ?? exam.durationSeconds,
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-slate-200 p-4">
-                  <h2 className="text-sm font-extrabold text-slate-900">
-                    Skill Tests & Marks
-                  </h2>
-
-                  <div className="mt-3 space-y-2">
-                    {(spec?.skillTests ?? []).map((test, index) => (
-                      <div key={index} className="rounded-lg bg-slate-50 p-3">
-                        <p className="text-sm font-bold text-slate-900">
-                          {test.name}
-                        </p>
-
-                        <p className="mt-1 text-xs text-slate-500">
-                          {test.type} · {formatDuration(test.durationSeconds)}
-                        </p>
-
-                        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-[11px] leading-5 text-slate-600">
-                          {JSON.stringify(test.requirements ?? {}, null, 2)}
-                        </pre>
-                      </div>
-                    ))}
-                  </div>
-
-                  {spec?.categoryLimits?.length ? (
-                    <div className="mt-4">
-                      <h3 className="text-xs font-extrabold text-slate-900">
-                        Category error limits
-                      </h3>
-
-                      {spec.categoryLimits.map((limit, index) => (
-                        <p key={index} className="mt-2 text-xs text-slate-600">
-                          {limit.categories.join(", ")}: maximum{" "}
-                          {limit.maximumErrorPercentage}%
-                        </p>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {spec?.errorCounting?.notes?.map((note, index) => (
-                    <p
-                      key={index}
-                      className="mt-3 text-xs leading-5 text-slate-500"
-                    >
-                      {note}
-                    </p>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* FAQs */}
-            {tab === "faqs" && (
-              <div className="space-y-2">
-                {(spec?.faq ?? []).map((item, index) => (
-                  <details
-                    key={index}
-                    className="rounded-lg border border-slate-200 bg-white p-4"
-                  >
-                    <summary className="cursor-pointer text-xs font-bold text-slate-800">
-                      {item.question}
-                    </summary>
-
-                    <p className="mt-3 text-xs leading-6 text-slate-600">
-                      {item.answer}
-                    </p>
-                  </details>
-                ))}
-
-                {!spec?.faq?.length && (
-                  <p className="text-xs text-slate-500">
-                    No FAQs have been published.
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Official Sources */}
-            {tab === "sources" && (
-              <div className="space-y-2">
-                {(spec?.officialSources ?? []).map((source, index) => (
-                  <a
-                    key={index}
-                    href={source.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center justify-between rounded-lg border border-slate-200 bg-white p-3 transition hover:border-blue-200 hover:bg-blue-50/40"
-                  >
-                    <div>
-                      <p className="text-xs font-bold text-slate-800">
-                        {source.title}
-                      </p>
-
-                      <p className="mt-1 text-[10px] text-slate-500">
-                        {source.type || "Source"}
-                      </p>
-                    </div>
-
-                    <ExternalLink className="h-4 w-4 shrink-0 text-blue-600" />
-                  </a>
-                ))}
-
-                {!spec?.officialSources?.length && (
-                  <p className="text-xs text-slate-500">
-                    No official sources have been added.
-                  </p>
-                )}
-              </div>
-            )}
+  return (
+    <Section id="errors" title="How mistakes are counted">
+      {errorCounting.method && (
+        <p className="mb-3 text-sm text-gray-700">{errorCounting.method}</p>
+      )}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {errorCounting.fullMistakes.length > 0 && (
+          <div>
+            <h3 className="mb-1 text-sm font-medium text-gray-900">
+              Full mistakes
+            </h3>
+            <BulletList items={errorCounting.fullMistakes} />
           </div>
-        </section>
-      </main>
-    </div>
+        )}
+        {errorCounting.halfMistakes.length > 0 && (
+          <div>
+            <h3 className="mb-1 text-sm font-medium text-gray-900">
+              Half mistakes
+            </h3>
+            <BulletList items={errorCounting.halfMistakes} />
+          </div>
+        )}
+      </div>
+      {errorCounting.formulaDescription && (
+        <p className="mt-3 text-sm text-gray-700">
+          {errorCounting.formulaDescription}
+        </p>
+      )}
+      <div className="mt-3">
+        <BulletList items={errorCounting.notes} />
+      </div>
+    </Section>
+  );
+}
+
+function DetailSkeleton() {
+  return (
+    <main className="mx-auto max-w-6xl px-4 py-8">
+      <SkeletonBlock className="mb-4 h-4 w-32" />
+      <SkeletonBlock className="mb-2 h-8 w-2/3" />
+      <SkeletonBlock className="mb-6 h-4 w-1/2" />
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className="space-y-5">
+          <SkeletonBlock className="h-40" />
+          <SkeletonBlock className="h-32" />
+          <SkeletonBlock className="h-48" />
+        </div>
+        <SkeletonBlock className="h-80" />
+      </div>
+    </main>
   );
 }

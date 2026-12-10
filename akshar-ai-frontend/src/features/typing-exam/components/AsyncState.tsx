@@ -1,34 +1,46 @@
-import { AlertCircle, LoaderCircle } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 
-export function LoadingState({ label = "Loading..." }: { label?: string }) {
-  return (
-    <div className="flex min-h-64 flex-col items-center justify-center gap-3 text-sm font-semibold text-slate-500">
-      <LoaderCircle className="h-7 w-7 animate-spin text-violet-600" />
-      {label}
-    </div>
-  );
+interface AsyncState<T> {
+  data: T | null;
+  error: unknown;
+  loading: boolean;
 }
 
-export function ErrorState({
-  message,
-  onRetry,
-}: {
-  message: string;
-  onRetry?: () => void;
-}) {
-  return (
-    <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center">
-      <AlertCircle className="mx-auto h-7 w-7 text-rose-600" />
-      <p className="mt-3 text-sm font-bold text-rose-800">{message}</p>
-      {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="mt-4 rounded-lg bg-rose-700 px-4 py-2 text-xs font-bold text-white"
-        >
-          Try again
-        </button>
-      )}
-    </div>
-  );
+// Small data-loading hook: aborts stale requests, exposes reload().
+// Swap for React Query later if you add it; the call sites stay the same shape.
+export function useAsync<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  deps: ReadonlyArray<unknown>,
+) {
+  const [state, setState] = useState<AsyncState<T>>({
+    data: null,
+    error: null,
+    loading: true,
+  });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    setState((previous) => ({ ...previous, loading: true, error: null }));
+
+    load(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setState({ data, error: null, loading: false });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setState((previous) => ({ ...previous, error, loading: false }));
+        }
+      });
+
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, attempt]);
+
+  const reload = useCallback(() => setAttempt((value) => value + 1), []);
+
+  return { ...state, reload };
 }

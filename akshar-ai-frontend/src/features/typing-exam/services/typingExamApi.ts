@@ -3,7 +3,11 @@ import type { ApiResponse } from "../../../shared/types/api.types";
 
 import type {
   CompleteResultViewResponse,
-  ExamSpecification,
+  DetailErrorType,
+  DetailUnit,
+  ExamSpecificationDetail,
+  ExamStartData,
+  ExamWithSpecification,
   StartAttemptPayload,
   StartAttemptResponse,
   StoredTypingAnalytics,
@@ -24,42 +28,101 @@ function unwrapOne<T>(response: ApiResponse<T>): T {
   return response.data;
 }
 
+// Optional abort signal (React Query passes one) so stale requests are cancelled.
+type RequestOptions = { signal?: AbortSignal };
+
+const EXAMS_PATH = "/api/v1/typing/exams";
+
 export const typingExamApi = {
-  async getTypingExams(): Promise<TypingExam[]> {
-    const response = await api.get<ApiResponse<TypingExam[]>>(
-      "/api/v1/typing/exams",
-    );
+  // ----------------------------------------------------
+  // Exams
+  // ----------------------------------------------------
+
+  // All active exams (plain exam documents).
+  async getTypingExams(options: RequestOptions = {}): Promise<TypingExam[]> {
+    const response = await api.get<ApiResponse<TypingExam[]>>(EXAMS_PATH, {
+      signal: options.signal,
+    });
     return unwrapArray(response.data).filter(
       (exam) => exam.status === "ACTIVE",
     );
   },
 
-  async getExamSpecification(
+  // One exam document.
+  async getTypingExam(
     examId: string,
-  ): Promise<ExamSpecification | null> {
-    const response = await api.get<ApiResponse<ExamSpecification>>(
-      `/api/v1/typing/exams/exam-specifications/${encodeURIComponent(examId)}`,
+    options: RequestOptions = {},
+  ): Promise<TypingExam> {
+    const response = await api.get<ApiResponse<TypingExam>>(
+      `${EXAMS_PATH}/${encodeURIComponent(examId)}`,
+      { signal: options.signal },
     );
     return unwrapOne(response.data);
   },
 
-  async getExamSpecificationList(examId: string): Promise<ExamSpecification[]> {
-    const response = await api.get<ApiResponse<ExamSpecification[]>>(
-      "/api/v1/typing/exams/exam-specifications",
-      { params: { examId } },
+  // ----------------------------------------------------
+  // Exam specifications
+  // ----------------------------------------------------
+
+  // Every exam with its summary specification, in ONE request.
+  // Use this for the exam list / cards instead of getTypingExams.
+  async getExamSpecificationList(
+    options: RequestOptions = {},
+  ): Promise<ExamWithSpecification[]> {
+    const response = await api.get<ApiResponse<ExamWithSpecification[]>>(
+      `${EXAMS_PATH}/exam-specifications`,
+      { signal: options.signal },
     );
     return unwrapArray(response.data);
   },
 
-  async getExamPassages(examId: string): Promise<TypingPassage[]> {
+  // One exam with its full specification and timing.
+  async getExamSpecification(
+    examId: string,
+    options: RequestOptions = {},
+  ): Promise<ExamSpecificationDetail> {
+    const response = await api.get<ApiResponse<ExamSpecificationDetail>>(
+      `${EXAMS_PATH}/exam-specifications/${encodeURIComponent(examId)}`,
+      { signal: options.signal },
+    );
+    return unwrapOne(response.data);
+  },
+
+  // ----------------------------------------------------
+  // Passages
+  // ----------------------------------------------------
+
+  async getExamPassages(
+    examId: string,
+    options: RequestOptions = {},
+  ): Promise<TypingPassage[]> {
     const response = await api.get<ApiResponse<TypingPassage[]>>(
       "/api/v1/typing/passages",
-      { params: { examId } },
+      { params: { examId }, signal: options.signal },
     );
     return unwrapArray(response.data).filter(
       (passage) => passage.status === undefined || passage.status === "ACTIVE",
     );
   },
+
+  // ----------------------------------------------------
+  // Exam page: specification + passages in parallel (no waterfall).
+  // ----------------------------------------------------
+
+  async getExamStartData(
+    examId: string,
+    options: RequestOptions = {},
+  ): Promise<ExamStartData> {
+    const [detail, passages] = await Promise.all([
+      typingExamApi.getExamSpecification(examId, options),
+      typingExamApi.getExamPassages(examId, options),
+    ]);
+    return { ...detail, passages };
+  },
+
+  // ----------------------------------------------------
+  // Attempts and results (unchanged)
+  // ----------------------------------------------------
 
   // One endpoint handles guest demo and authenticated attempts.
   // The backend determines access from authentication and passage.guestAccess.
@@ -131,7 +194,9 @@ export const typingExamApi = {
     params: {
       page?: number;
       limit?: number;
-      type?: "incorrect" | "missing" | "extra";
+      type?: DetailErrorType;
+      // Optional. Needs backend support; the result page filters by unit itself.
+      unit?: DetailUnit;
     } = {},
   ): Promise<TypingResultDetails> {
     const response = await api.get<ApiResponse<TypingResultDetails>>(
