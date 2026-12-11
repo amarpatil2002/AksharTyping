@@ -1,65 +1,94 @@
-export const getPagination = (query) => {
-  const page = Number(query.page) || 1;
-  const limit = Number(query.limit) || 10;
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 100;
+
+function positiveInteger(value, fallback) {
+  // Accept query-string numbers, but reject partial strings such as "3abc".
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function getPagination(query = {}, options = {}) {
+  const defaultPage = positiveInteger(options.defaultPage, DEFAULT_PAGE);
+  const defaultLimit = positiveInteger(options.defaultLimit, DEFAULT_LIMIT);
+  const maxLimit = Math.max(
+    defaultLimit,
+    positiveInteger(options.maxLimit, MAX_LIMIT),
+  );
+
+  const page = positiveInteger(query?.page, defaultPage);
+  const limit = Math.min(
+    positiveInteger(query?.limit, defaultLimit),
+    maxLimit,
+  );
+  const skip = (page - 1) * limit;
+
+  // MongoDB skip values must stay within JavaScript's exact integer range.
+  if (!Number.isSafeInteger(skip)) {
+    throw new RangeError("Pagination page is too large.");
+  }
+
+  return { page, limit, skip };
+}
+
+export function getPaginationMeta(page, limit, total) {
+  const currentPage = positiveInteger(page, DEFAULT_PAGE);
+  const pageLimit = positiveInteger(limit, DEFAULT_LIMIT);
+  const count = Number.isSafeInteger(total) && total >= 0 ? total : 0;
+  const totalPages = Math.ceil(count / pageLimit);
+  const hasPreviousPage = currentPage > 1 && count > 0;
+  const hasNextPage = currentPage < totalPages;
 
   return {
-    page,
-    limit,
-    skip: (page - 1) * limit,
+    total: count,
+    page: currentPage,
+    limit: pageLimit,
+    totalPages,
+    hasNextPage,
+    hasPreviousPage,
+    // Preserve the spelling used by existing endpoints.
+    hasPrevPage: hasPreviousPage,
+    nextPage: hasNextPage ? currentPage + 1 : null,
+    previousPage: hasPreviousPage ? currentPage - 1 : null,
   };
-};
-
-export const getPaginationMeta = (page, limit, total) => ({
-  page,
-  limit,
-  total,
-  totalPages: Math.ceil(total / limit),
-  hasNextPage: page * limit < total,
-  hasPreviousPage: page > 1,
-});
+}
 
 export async function paginate(
   model,
   {
     filter = {},
-    page = 1,
-    limit = 10,
+    page = DEFAULT_PAGE,
+    limit = DEFAULT_LIMIT,
+    maxLimit = MAX_LIMIT,
+    defaultLimit = DEFAULT_LIMIT,
     sort = { createdAt: -1, _id: -1 },
     select,
     populate,
   } = {},
 ) {
-  const currentPage = Math.max(1, Math.floor(Number(page) || 1));
-  const pageLimit = Math.min(100, Math.max(1, Math.floor(Number(limit) || 10)));
+  if (!model || typeof model.find !== "function" || typeof model.countDocuments !== "function") {
+    throw new TypeError("paginate requires a Mongoose model with find and countDocuments.");
+  }
+  if (!filter || typeof filter !== "object" || Array.isArray(filter)) {
+    throw new TypeError("Pagination filter must be an object.");
+  }
 
-  const skip = (currentPage - 1) * pageLimit;
+  const { page: currentPage, limit: pageLimit, skip } = getPagination(
+    { page, limit },
+    { defaultPage: DEFAULT_PAGE, defaultLimit, maxLimit },
+  );
+
+  const query = model.find(filter).sort(sort).skip(skip).limit(pageLimit);
+  if (select != null) query.select(select);
+  if (populate != null) query.populate(populate);
 
   const [data, total] = await Promise.all([
-    model
-      .find(filter)
-      .sort(sort)
-      .skip(skip)
-      .limit(pageLimit)
-      .select(select)
-      .populate(populate)
-      .lean(),
-
-    model.countDocuments(filter),
+    query.lean().exec(),
+    model.countDocuments(filter).exec(),
   ]);
-
-  const totalPages = Math.ceil(total / pageLimit);
 
   return {
     data,
-    pagination: {
-      total,
-      page: currentPage,
-      limit: pageLimit,
-      totalPages,
-      hasNextPage: currentPage < totalPages,
-      hasPreviousPage: currentPage > 1 && total > 0,
-      nextPage: currentPage < totalPages ? currentPage + 1 : null,
-      previousPage: currentPage > 1 && total > 0 ? currentPage - 1 : null,
-    },
+    pagination: getPaginationMeta(currentPage, pageLimit, total),
   };
 }

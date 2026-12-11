@@ -1,46 +1,44 @@
-import { useCallback, useEffect, useState } from "react";
+import { AlertTriangle, Loader2 } from "lucide-react";
 
-interface AsyncState<T> {
-  data: T | null;
-  error: unknown;
-  loading: boolean;
+export function LoadingState({ label = "Loading..." }: { label?: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex items-center justify-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-10 text-sm font-semibold text-slate-500"
+    >
+      <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+      {label}
+    </div>
+  );
 }
 
-// Small data-loading hook: aborts stale requests, exposes reload().
-// Swap for React Query later if you add it; the call sites stay the same shape.
-export function useAsync<T>(
-  load: (signal: AbortSignal) => Promise<T>,
-  deps: ReadonlyArray<unknown>,
-) {
-  const [state, setState] = useState<AsyncState<T>>({
-    data: null,
-    error: null,
-    loading: true,
-  });
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-
-    setState((previous) => ({ ...previous, loading: true, error: null }));
-
-    load(controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) {
-          setState({ data, error: null, loading: false });
-        }
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          setState((previous) => ({ ...previous, error, loading: false }));
-        }
-      });
-
-    return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, attempt]);
-
-  const reload = useCallback(() => setAttempt((value) => value + 1), []);
-
-  return { ...state, reload };
+export function ErrorState({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="rounded-xl border border-red-200 bg-red-50 px-4 py-6 text-center"
+    >
+      <AlertTriangle className="mx-auto h-6 w-6 text-red-500" />
+      <p className="mt-2 text-sm font-bold text-red-800">
+        Something went wrong
+      </p>
+      <p className="mt-1 text-xs text-red-700">{message}</p>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="mt-3 rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2"
+        >
+          Try again
+        </button>
+      )}
+    </div>
+  );
 }

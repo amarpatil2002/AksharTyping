@@ -798,8 +798,6 @@ export async function resetPassword(req, res, next) {
       },
     );
 
-    console.log(identity);
-
     if (!identity) {
       return res.status(400).json({
         success: false,
@@ -871,6 +869,48 @@ export async function changePassword(req, res, next) {
     return res.status(200).json({
       success: true,
       message: "Password changed successfully. Please log in again.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function getCurrentUser(req, res, next) {
+  try {
+    // <-- change if your auth middleware stores the id somewhere else
+    const userId = req.user?.id ?? req.user?._id ?? req.userId;
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: "Unauthorized",
+      });
+    }
+
+    const user = await User.findById(userId)
+      .select("name email role isEmailVerified createdAt") // only what frontend needs
+      .lean();
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Profile fetched successfully",
+      data: {
+        user: {
+          id: String(user._id),
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          isEmailVerified: user.isEmailVerified,
+          createdAt: user.createdAt,
+        },
+      },
     });
   } catch (error) {
     return next(error);

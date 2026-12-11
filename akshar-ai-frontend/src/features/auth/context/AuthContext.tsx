@@ -2,15 +2,19 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type PropsWithChildren,
 } from "react";
+
 import { toast } from "sonner";
 
 import {
   clearAccessToken,
   getAccessToken,
+  refreshAccessToken,
   setAccessToken,
+  setAuthFailureHandler,
 } from "../../../shared/api/axios";
 
 import { authService } from "../services/authService";
@@ -29,126 +33,141 @@ import type {
 
 import { AuthContext } from "./authContextStore";
 
-/**
- * Auth provider
- *
- * Responsible for:
- * - authentication state
- * - restoring authentication after refresh
- * - login
- * - logout
- * - OTP request
- * - OTP verification
- * - registration
- * - password reset
- */
 export function AuthProvider({ children }: PropsWithChildren) {
   const [user, setUser] = useState<AuthUser | null>(null);
+
   const [status, setStatus] = useState<AuthStatus>("loading");
 
-  /**
-   * Restore the authenticated user after:
-   * - browser refresh
-   * - application reload
-   * - opening a protected route directly
-   *
-   * Access token is stored in sessionStorage, so it survives
-   * a normal page refresh in the same browser tab.
-   */
-  const loadUser = useCallback(async () => {
-    const accessToken = getAccessToken();
+  // Prevent duplicate restoration requests.
+  const restoreRef = useRef<Promise<void> | null>(null);
 
-    /**
-     * No access token means there is no local authenticated session.
-     */
-    if (!accessToken) {
-      setUser(null);
-      setStatus("unauthenticated");
-      return;
-    }
+  // Prevent state updates after the provider unmounts.
+  const mountedRef = useRef(true);
 
-    /**
-     * First try the existing access token.
-     *
-     * Do not clear the access token before attempting refresh.
-     */
+  // --------------------------------------------------
+  // Session restoration
+  // --------------------------------------------------
+
+  const restoreSession = useCallback(async () => {
     try {
+      let token = getAccessToken();
+
+      // On page reload, the in-memory token is empty.
+      // Restore it using the HttpOnly refresh cookie.
+      if (!token) {
+        console.log("[auth] calling refreshAccessToken");
+        token = await refreshAccessToken();
+        console.log("[auth] refresh OK");
+      }
+
+      if (!token) {
+        throw new Error("Unable to restore access token.");
+      }
+
+      // Validate the access token and retrieve the user.
       const currentUser = await authService.getCurrentUser();
+
+      if (!mountedRef.current) return;
 
       setUser(currentUser);
       setStatus("authenticated");
+    } catch (error) {
+      console.log("[auth] restore FAILED:", error);
 
-      return;
-    } catch {
-      /**
-       * Existing access token may be expired.
-       * Continue with refresh-token flow.
-       */
-    }
+      if (!mountedRef.current) return;
 
-    /**
-     * Existing access token failed.
-     * Try refreshing the session.
-     */
-    try {
-      const refreshed = await authService.refresh();
-
-      setAccessToken(refreshed.accessToken);
-
-      /**
-       * Load the user again after refresh.
-       * /auth/me remains the source of truth for the current user.
-       */
-      const currentUser = await authService.getCurrentUser();
-
-      setUser(currentUser);
-      setStatus("authenticated");
-    } catch {
-      /**
-       * Both the existing access token and refresh flow failed.
-       * Clear the local session.
-       */
       clearAccessToken();
       setUser(null);
       setStatus("unauthenticated");
     }
   }, []);
 
+  // --------------------------------------------------
+  // Load session only once
+  // --------------------------------------------------
+
+  const loadUser = useCallback(() => {
+    if (!restoreRef.current) {
+      restoreRef.current = restoreSession().finally(() => {
+        restoreRef.current = null;
+      });
+    }
+
+    return restoreRef.current;
+  }, [restoreSession]);
+
+  // --------------------------------------------------
+  // Initialize authentication
+  // --------------------------------------------------
+
   useEffect(() => {
+    mountedRef.current = true;
+
     void loadUser();
+
+    return () => {
+      mountedRef.current = false;
+    };
   }, [loadUser]);
 
-  /**
-   * Login
-   */
+  // --------------------------------------------------
+  // Handle expired sessions
+  // --------------------------------------------------
+
+  useEffect(() => {
+    setAuthFailureHandler(() => {
+      if (!mountedRef.current) return;
+
+      clearAccessToken();
+      setUser(null);
+      setStatus("unauthenticated");
+    });
+
+    return () => {
+      setAuthFailureHandler(null);
+    };
+  }, []);
+
+  // --------------------------------------------------
+  // Login
+  // --------------------------------------------------
+
   const login = useCallback(async (payload: LoginPayload) => {
     const result = await authService.login(payload);
 
+    if (!result?.accessToken) {
+      throw new Error("Login response did not contain an access token.");
+    }
+
     setAccessToken(result.accessToken);
+
     setUser(result.user);
     setStatus("authenticated");
 
     toast.success(`Welcome back, ${result.user.name}.`);
   }, []);
 
-  /**
-   * Logout
-   */
+  // --------------------------------------------------
+  // Logout
+  // --------------------------------------------------
+
   const logout = useCallback(async () => {
+    // Clear local authentication immediately.
+    clearAccessToken();
+    setUser(null);
+    setStatus("unauthenticated");
+
     try {
       await authService.logout();
     } catch {
-      toast.error("Sign-out request failed. Your local session was cleared.");
-    } finally {
-      clearAccessToken();
-      setUser(null);
-      setStatus("unauthenticated");
+      toast.error("Sign-out request failed. Please try again.");
     }
   }, []);
 
-  /**
-   * Request OTP
-   */
+  // --------------------------------------------------
+  // Request OTP
+  // --------------------------------------------------
+
   const requestOtp = useCallback(async (payload: RequestOtpPayload) => {
     const result = await authService.requestOtp(payload);
 
@@ -157,9 +176,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
     return result;
   }, []);
 
-  /**
-   * Verify OTP
-   */
+  // --------------------------------------------------
+  // Verify OTP
+  // --------------------------------------------------
+
   const verifyOtp = useCallback(
     async (payload: VerifyOtpPayload): Promise<VerifyOtpResponse> => {
       const result = await authService.verifyOtp(payload);
@@ -175,9 +195,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
     [],
   );
 
-  /**
-   * Register
-   */
+  // --------------------------------------------------
+  // Register
+  // --------------------------------------------------
+
   const register = useCallback(async (payload: RegisterPayload) => {
     const result = await authService.register(payload);
 
@@ -186,9 +207,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
     return result;
   }, []);
 
-  /**
-   * Reset password
-   */
+  // --------------------------------------------------
+  // Reset password
+  // --------------------------------------------------
+
   const resetPassword = useCallback(async (payload: ResetPasswordPayload) => {
     const result = await authService.resetPassword(payload);
 
@@ -196,6 +218,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
     return result;
   }, []);
+
+  // --------------------------------------------------
+  // Context value
+  // --------------------------------------------------
 
   const value = useMemo<AuthContextValue>(
     () => ({

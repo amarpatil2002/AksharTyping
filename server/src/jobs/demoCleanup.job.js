@@ -1,7 +1,7 @@
 import cron from "node-cron";
 
-import TypingAttempt from "../modules/akshar-ai-typing-module/models/TypingAttempt.js";
-import TypingResult from "../modules/akshar-ai-typing-module/models/TypingResult.js";
+import TypingAttempt from "../modules/typing-exam/models/TypingAttempt.js";
+import TypingResult from "../modules/typing-exam/models/TypingResult.js";
 
 const DEFAULT_BATCH_SIZE = 500;
 

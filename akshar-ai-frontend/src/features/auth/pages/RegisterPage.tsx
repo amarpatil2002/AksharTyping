@@ -21,6 +21,7 @@ import { getApiSuccessMessage, parseApiError } from "../../../utils/apiError";
 interface RegisterLocationState {
   email?: string;
   emailVerified?: boolean;
+  from?: string;
 }
 
 const VERIFIED_EMAIL_KEY = "akshar_registration_email_verified";
@@ -32,6 +33,8 @@ export function RegisterPage() {
   const location = useLocation();
   const state = location.state as RegisterLocationState | null;
   const storedVerifiedEmail = sessionStorage.getItem(VERIFIED_EMAIL_KEY);
+  // Keep the page the user came from, so login returns there.
+  const loginState = state?.from ? { from: state.from } : undefined;
 
   const [form, setForm] = useState({
     name: "",
@@ -138,7 +141,7 @@ export function RegisterPage() {
       sessionStorage.removeItem(VERIFIED_EMAIL_KEY);
       sessionStorage.removeItem(PENDING_EMAIL_KEY);
 
-      navigate(ROUTES.login, { replace: true });
+      navigate(ROUTES.login, { replace: true, state: loginState });
     } catch (requestError) {
       const parsed = parseApiError(requestError);
 
@@ -246,6 +249,7 @@ export function RegisterPage() {
         Already have an account?{" "}
         <Link
           to={ROUTES.login}
+          state={loginState}
           className="font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
         >
           Sign in

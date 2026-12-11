@@ -2,12 +2,12 @@ import { Navigate, Outlet, useLocation } from "react-router-dom";
 
 import { useAuth } from "../../features/auth/context/useAuth";
 import { FullPageLoader } from "../ui/FullPageLoader";
-import { getSafeRedirect } from "./SafeRedirect";
+import { getRedirectTarget } from "./SafeRedirect";
 
 /**
  * GUEST-ONLY pages (login, register, forgot-password...).
- * Logged-in users are sent back to where they came from, not blindly to the
- * dashboard, so ProtectedRoute -> login -> original page works.
+ * Logged-in users are sent back to where they came from (router state or
+ * ?redirect= in the URL), not blindly to the dashboard.
  */
 export function PublicRoute() {
   const { status } = useAuth();
@@ -18,8 +18,7 @@ export function PublicRoute() {
   }
 
   if (status === "authenticated") {
-    const from = (location.state as { from?: unknown } | null)?.from;
-    return <Navigate to={getSafeRedirect(from)} replace />;
+    return <Navigate to={getRedirectTarget(location)} replace />;
   }
 
   return <Outlet />;

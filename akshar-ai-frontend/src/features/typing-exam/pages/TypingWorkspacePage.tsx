@@ -320,9 +320,9 @@ export function TypingWorkspacePage() {
           <ErrorState message="This exam passage could not be found." />
           <Link
             className="mt-4 inline-flex text-sm font-bold text-blue-700"
-            to={ROUTES.typingExamPassageList(examId)}
+            to={ROUTES.typingExam(examId)}
           >
-            Back to passages
+            Back to exam
           </Link>
         </div>
       </div>
@@ -336,9 +336,9 @@ export function TypingWorkspacePage() {
           <ErrorState message="This typing attempt is missing. Start the passage again to create a new attempt." />
           <Link
             className="mt-4 inline-flex text-sm font-bold text-blue-700"
-            to={ROUTES.typingExamPassageList(examId)}
+            to={ROUTES.typingExam(examId)}
           >
-            Back to passages
+            Back to exam
           </Link>
         </div>
       </div>

@@ -926,7 +926,7 @@ export function TypingResultPage() {
                 View Detailed Analytics <TrendingUp size={17} />
               </Link>
               <Link
-                to={ROUTES.typingExamPassageList(examId)}
+                to={ROUTES.typingExam(examId)}
                 className="mt-3 inline-flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white px-5 py-3 text-sm font-bold text-blue-700 hover:bg-blue-50"
               >
                 Practice another passage <RefreshCw size={16} />

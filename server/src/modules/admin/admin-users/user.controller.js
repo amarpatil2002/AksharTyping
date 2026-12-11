@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import User from "../../../models/User.js";
+import { paginate } from "../../../utils/pagination.js";
 
 const ALLOWED_FIELDS = [
   "name",
@@ -95,11 +96,6 @@ export const getAllUsers = async (req, res) => {
   try {
     const { search, role, status, categoryGroup, emailVerified } = req.query;
 
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 10));
-
-    const skip = (page - 1) * limit;
-
     const filter = {};
 
     if (search?.trim()) {
@@ -123,29 +119,19 @@ export const getAllUsers = async (req, res) => {
       filter.emailVerified = emailVerified === "true";
     }
 
-    const [users, total] = await Promise.all([
-      User.find(filter)
-        .select("-__v")
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-
-      User.countDocuments(filter),
-    ]);
+    const { data: users, pagination } = await paginate(User, {
+      filter,
+      page: req.query.page,
+      limit: req.query.limit,
+      select: "-__v",
+      sort: { createdAt: -1, _id: -1 },
+    });
 
     return res.status(200).json({
       success: true,
       message: "Users fetched successfully.",
       data: users,
-      pagination: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-        hasNextPage: page * limit < total,
-        hasPrevPage: page > 1,
-      },
+      pagination,
     });
   } catch (error) {
     return handleError(res, error);

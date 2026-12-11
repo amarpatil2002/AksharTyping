@@ -14,6 +14,7 @@ import { useAuth } from "../context/useAuth";
 import { getZodFieldErrors, loginSchema } from "../validation/auth.validation";
 import { getApiSuccessMessage, parseApiError } from "../../../utils/apiError";
 import { toast } from "sonner";
+import { getRedirectTarget } from "../../../components/routing/SafeRedirect";
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -25,7 +26,10 @@ export function LoginPage() {
   const [loading, setLoading] = useState(false);
 
   const state = location.state as { from?: string; message?: string } | null;
-  const from = state?.from ?? ROUTES.dashboard;
+  // Same rule as PublicRoute: router state first, then ?redirect= in the URL.
+  const from = getRedirectTarget(location);
+  // Keep the return page when the user moves to register / forgot password.
+  const keepFrom = state?.from ? { from: state.from } : undefined;
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -109,6 +113,7 @@ export function LoginPage() {
         <div className="flex justify-end">
           <Link
             to={ROUTES.forgotPassword}
+            state={keepFrom}
             className="text-sm font-semibold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
           >
             Forgot password?
@@ -128,6 +133,7 @@ export function LoginPage() {
         Don't have an account?{" "}
         <Link
           to={ROUTES.register}
+          state={keepFrom}
           className="font-bold text-blue-600 hover:text-blue-700 hover:underline hover:underline-offset-4"
         >
           Create account

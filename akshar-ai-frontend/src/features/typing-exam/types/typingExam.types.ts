@@ -295,17 +295,143 @@ export interface HybridCoreResult {
   character?: CharacterCoreResult | null;
 }
 
-export interface CoreResult {
+// ---------- keystrokes ----------
+
+export interface KeystrokeMetrics {
+  version: string;
+  unit: "CODE_POINT" | "GRAPHEME" | (string & {});
+  keyboardLayout: string;
+  shiftCounted: boolean;
+  keystrokesPerWord: number;
+  expectedKeystrokes: number;
+  typedKeystrokes: number;
+  alignedKeystrokes: number;
+  errorKeystrokes: number;
+  reachedKeystrokes: number;
+  keystrokeAccuracy: number;
+  expectedStandardWords: number;
+  typedStandardWords: number;
+  // Key depressions per hour (typing-exam standard for KDPH exams).
+  grossKdph: number;
+  alignedKdph: number;
+  grossStandardWpm: number;
+  alignedStandardWpm: number;
+  elapsedSeconds: number;
+  rulesSource: "EXAM" | "DEFAULT" | (string & {});
+}
+
+// ---------- counting rules used for the comparison ----------
+
+export interface CountingConfig {
+  segmentationUnit: "CODE_POINT" | "GRAPHEME" | (string & {});
+  caseSensitive: boolean;
+  punctuationSensitive: boolean;
+  whitespaceSensitive: boolean;
+  unicodeNormalization: "NFC" | "NFD" | "NFKC" | "NFKD" | (string & {});
+  keyboardLayout: string;
+  locale: string;
+}
+
+// ---------- mistakes ----------
+
+export type MistakeType =
+  | "SPELLING"
+  | "DIACRITIC"
+  | "OMISSION"
+  | "ADDITION"
+  | "REPETITION"
+  | "INCOMPLETE_WORD"
+  | "NUMBER"
+  | "SYMBOL"
+  | "SPACING"
+  | "CAPITALISATION"
+  | "PUNCTUATION"
+  | "TRANSPOSITION"
+  | (string & {});
+
+export type MistakeSeverity = "FULL" | "HALF" | "IGNORED" | (string & {});
+
+export type MistakeOperation =
+  | "SUBSTITUTION"
+  | "OMISSION"
+  | "ADDITION"
+  | (string & {});
+
+export interface MistakeTypeSummary {
+  count: number;
+  severity: MistakeSeverity;
+  weight: number;
+}
+
+export interface MistakeRecord {
+  type: MistakeType;
+  categories: MistakeType[];
+  severity: MistakeSeverity;
+  weight: number;
+  operation: MistakeOperation;
+  // 1-based word number in the passage. null for added words.
+  index: number | null;
+  // 1-based word number in the typed text. null for omitted words.
+  typedIndex: number | null;
+  expected: string;
+  typed: string;
+}
+
+export interface MistakeRules {
+  enabled: boolean;
+  halfMistakeEnabled: boolean;
+  halfMistakeWeight: number;
+  penaltyWordsPerMistake: number;
+  freeErrorPercentage: number;
+  speedBasis: "ACTUAL_WORDS" | (string & {});
+  errorBase: "TYPED_WORDS" | "EXPECTED_WORDS" | (string & {});
+  maxRecords: number;
+  severity: Partial<Record<MistakeType, MistakeSeverity>>;
+  presets: string[];
+  warnings: string[];
+}
+
+export interface MistakeMetrics {
+  version: string;
+  fullMistakes: number;
+  halfMistakes: number;
+  ignoredMistakes: number;
+  totalMistakes: number;
+  penalisedMistakes: number;
+  errorPercentage: number;
+  accuracy: number;
+  grossWpm: number;
+  netWpm: number;
+  expectedWords: number;
+  typedWords: number;
+  reachedWords: number;
+  errorBaseWords: number;
+  byType: Partial<Record<MistakeType, MistakeTypeSummary>>;
+  records: MistakeRecord[];
+  recordCount: number;
+  recordsTruncated: boolean;
+  rules: MistakeRules;
+}
+
+// Keystroke / counting / mistake blocks stored beside the word and character results.
+export interface CoreExtras {
+  keystrokes?: KeystrokeMetrics | null;
+  counting?: CountingConfig | null;
+  mistakes?: MistakeMetrics | null;
+}
+
+export interface CoreResult extends CoreExtras {
   word: WordCoreResult | null;
   character: CharacterCoreResult | null;
   hybrid: HybridCoreResult | null;
 }
 
-// Word and character metrics returned inside every result API.
+// Metrics returned inside every result API (submit, summary, analytics).
 // WORD exam      -> word + character
 // CHARACTER exam -> character only
 // HYBRID exam    -> word + character + hybrid
-export interface ResultCoreMetrics {
+// All exams      -> keystrokes + counting + mistakes (when calculated)
+export interface ResultCoreMetrics extends CoreExtras {
   word?: WordCoreResult | null;
   character?: CharacterCoreResult | null;
   hybrid?: HybridCoreResult | null;
@@ -418,6 +544,14 @@ export interface SubmitAttemptPayload {
   inputEvents?: TypingInputEvent[];
 }
 
+export interface InputEventsStatus {
+  status: "VERIFIED" | "NOT_PROVIDED" | "REJECTED" | (string & {});
+  count: number;
+  reason: string | null;
+  // Present only when status is REJECTED.
+  diagnostics?: Record<string, unknown>;
+}
+
 // POST /attempts/:attemptId/submit
 export interface SubmitResult {
   id: string;
@@ -438,18 +572,15 @@ export interface SubmitResult {
   speed: ExamSpeed | null;
   qualification: ExamQualification;
   verification: ExamVerification;
-  coreMetrics?: ResultCoreMetrics;
-  details?: {
+  coreMetrics: ResultCoreMetrics;
+  details: {
     wordResultId: string | null;
     characterResultId: string | null;
     analyticsId: string | null;
-  };
+  } | null;
+  // Not returned when an already submitted attempt is replayed.
   analyticsAvailable?: boolean;
-  inputEvents?: {
-    status: "VERIFIED" | "NOT_PROVIDED" | "REJECTED" | (string & {});
-    count: number;
-    reason: string | null;
-  };
+  inputEvents: InputEventsStatus | null;
 }
 
 export interface SubmitAttemptResponse {
@@ -478,7 +609,7 @@ export interface ResultErrorCounts {
 }
 
 export interface ResultSummaryMetrics {
-  words: CountSet;
+  words: CountSet | null;
   characters: CountSet | null;
   errors: {
     incorrect: ResultErrorCounts;
@@ -503,12 +634,12 @@ export interface TypingResultSummary {
     id: string;
     status: string;
     startedAt: string;
-    submittedAt: string;
+    submittedAt: string | null;
   };
   examType: ExamKind;
   language: string;
   examPolicy: {
-    assessmentType: string;
+    assessmentType: string | null;
     speed: ExamSpeed | null;
     errors: ExamErrorAssessment | null;
     marks: ExamMarks | null;
@@ -560,60 +691,89 @@ export interface AnalyticsTimelinePoint {
 }
 
 export interface TypingActivity {
-  totalInputEvents: number;
-  insertionCount: number;
-  deletionCount: number;
-  replacementCount: number;
-  backspaceCount: number;
-  deleteKeyCount: number;
+  totalInputEvents: number | null;
+  insertionCount: number | null;
+  deletionCount: number | null;
+  replacementCount: number | null;
+  backspaceCount: number | null;
+  deleteKeyCount: number | null;
   pauseCount: number;
   totalPauseSeconds: number;
-  longestPauseSeconds: number;
+  longestPauseSeconds: number | null;
   averagePauseSeconds: number;
-  activeTypingSeconds: number;
+  activeTypingSeconds: number | null;
   idleSeconds: number;
-  correctionRate: number;
+  correctionRate: number | null;
 }
 
 export interface AnalyticsInsights {
-  speedImproved: boolean;
-  accuracyImproved: boolean;
-  speedDropDetected: boolean;
-  accuracyDropDetected: boolean;
+  speedImproved: boolean | null;
+  accuracyImproved: boolean | null;
+  speedDropDetected: boolean | null;
+  accuracyDropDetected: boolean | null;
   strongestInterval: number | null;
   weakestInterval: number | null;
   mostConsistentMetric: "WORD" | "CHARACTER" | "NONE" | (string & {});
 }
 
+export type ChartDataPoint = Record<string, string | number | null | undefined>;
+
 export interface AnalyticsMetric {
   available: boolean;
   unit?: string;
-  data?: Array<Record<string, string | number | undefined>>;
+  data?: ChartDataPoint[];
   total?: number;
+}
+
+export interface UnitBreakdown {
+  correct: number;
+  incorrect: number;
+  missing: number;
+  extra: number;
+}
+
+// Word and character breakdowns are added when both metrics exist (WORD / HYBRID exams).
+export interface AccuracyBreakdownMetric extends AnalyticsMetric {
+  word?: UnitBreakdown;
+  character?: UnitBreakdown;
+}
+
+export interface SpeedSummaryMetric {
+  available: boolean;
+  unit: string;
+  average: number | null;
+  highest: number | null;
+  lowest: number | null;
+  character?: {
+    unit: string;
+    average: number | null;
+    highest: number | null;
+    lowest: number | null;
+  };
 }
 
 export interface AnalyticsBody {
   available: boolean;
   intervalSeconds: number;
-  metricType: "WPM" | "CPM" | (string & {});
+  metricType: "WPM" | "CPM" | "WPM_AND_CPM" | (string & {});
   speedTimeline: AnalyticsTimelinePoint[];
-  metricAvailability?: { word: boolean; character: boolean };
+  metricAvailability?: { word: boolean; character: boolean } | null;
   activity?: TypingActivity | null;
   insights?: AnalyticsInsights | null;
 
-  highestWpm: number | null;
+  highestWpm?: number | null;
   lowestWpm?: number | null;
-  averageWpm: number | null;
-  averageWordAccuracy: number | null;
+  averageWpm?: number | null;
+  averageWordAccuracy?: number | null;
   wordConsistencyPercentage?: number | null;
 
-  highestCpm: number | null;
+  highestCpm?: number | null;
   lowestCpm?: number | null;
-  averageCpm: number | null;
-  averageCharacterAccuracy: number | null;
+  averageCpm?: number | null;
+  averageCharacterAccuracy?: number | null;
   characterConsistencyPercentage?: number | null;
 
-  averageAccuracy: number | null;
+  averageAccuracy?: number | null;
 }
 
 export interface TypingResultAnalytics {
@@ -631,28 +791,16 @@ export interface TypingResultAnalytics {
     typingVolume: AnalyticsMetric;
     correctVsIncorrect: AnalyticsMetric;
     errorBreakdown: AnalyticsMetric;
-    accuracyBreakdown: AnalyticsMetric;
+    accuracyBreakdown: AccuracyBreakdownMetric;
     speedDistribution: AnalyticsMetric;
     intervalPerformance: AnalyticsMetric;
-    speedSummary: {
-      available: boolean;
-      unit: string;
-      average: number | null;
-      highest: number | null;
-      lowest: number | null;
-      character?: {
-        unit: string;
-        average: number | null;
-        highest: number | null;
-        lowest: number | null;
-      };
-    };
+    speedSummary: SpeedSummaryMetric;
   };
   // The page calculates its own fastest / slowest interval from the timeline.
   insights: {
-    fastestInterval?: number | Record<string, unknown> | null;
-    slowestInterval?: number | Record<string, unknown> | null;
-    accuracyTrend: string | null;
+    fastestInterval?: number | null;
+    slowestInterval?: number | null;
+    accuracyTrend: "IMPROVING" | "DECLINING" | "STEADY" | null;
   };
 }
 
@@ -680,20 +828,27 @@ export interface TypingResultDetailRecord {
   index: number; // words: 1-based word number, characters: 1-based character number
   expected: string | null;
   typed: string | null;
+  // CHARACTER records usually have no positions.
   expectedPosition: TextPosition | null;
   typedPosition: TextPosition | null;
+}
+
+export interface PaginationMeta {
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+  hasPrevPage: boolean;
+  nextPage: number | null;
+  previousPage: number | null;
 }
 
 export interface TypingResultDetails {
   attemptId: string;
   type: DetailErrorType;
-  pagination: {
-    page: number;
-    limit: number;
-    total: number;
-    totalPages: number;
-    hasNextPage: boolean;
-  };
+  pagination: PaginationMeta;
   // WORD records and CHARACTER records are returned together.
   records: TypingResultDetailRecord[];
 }
@@ -701,6 +856,7 @@ export interface TypingResultDetails {
 export interface CompleteResultViewResponse {
   attemptId: string;
   completed?: boolean;
+  isDemo?: boolean;
   [key: string]: unknown;
 }
 
@@ -711,16 +867,21 @@ export interface CompleteResultViewResponse {
 export interface StartAttemptPayload {
   examId: string;
   passageId: string;
+  keyboardLayout?: string;
   categoryGroup?: "OPEN" | "RESERVED";
+  calculationInputs?: Record<string, unknown>;
 }
 
 export interface StartAttemptResponse {
   attemptId?: string;
-  guestAccessToken?: string;
   examId?: string;
   passageId?: string;
   startedAt?: string;
   durationSeconds?: number;
+  isDemo?: boolean;
+  keyboardLayout?: string;
+  keyboardLayouts?: string[];
+  passage?: { title: string; language: string; text: string };
   categoryGroup?: "OPEN" | "RESERVED" | null;
   [key: string]: unknown;
 }

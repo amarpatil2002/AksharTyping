@@ -9,6 +9,7 @@ import {
   refreshToken,
   login,
   register,
+  getCurrentUser,
 } from "./auth.controller.js";
 
 import {
@@ -70,6 +71,9 @@ router.post(
   validateRequest(changePasswordSchema),
   changePassword,
 );
+
+//test route to check if the user is authenticated
+router.get("/me", verifyToken, getCurrentUser);
 
 // Google OAuth routes can be added here later.
 

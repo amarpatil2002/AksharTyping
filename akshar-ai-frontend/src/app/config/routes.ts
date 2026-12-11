@@ -16,7 +16,6 @@ export const ROUTES = Object.freeze({
 
   typingExams: "/typing-exams",
   typingExamPattern: "/typing-exams/:examId",
-  typingExamPassages: "/typing-exams/:examId/passages",
   typingWorkspace: "/typing-exams/:examId/type/:passageId",
   typingResult: "/typing-exams/:examId/results/:attemptId",
   typingResultAnalytics: "/typing-exams/:examId/results/:attemptId/analytics",
@@ -48,9 +47,6 @@ export const ROUTES = Object.freeze({
   // ==========================================
 
   typingExam: (examId: string) => `/typing-exams/${encodeURIComponent(examId)}`,
-
-  typingExamPassageList: (examId: string) =>
-    `/typing-exams/${encodeURIComponent(examId)}/passages`,
 
   typingTest: (examId: string, passageId: string) =>
     `/typing-exams/${encodeURIComponent(examId)}/type/${encodeURIComponent(passageId)}`,

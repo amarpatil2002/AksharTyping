@@ -3,48 +3,69 @@ import { Search, SlidersHorizontal, X, GraduationCap } from "lucide-react";
 
 import { useAsyncData } from "../hooks/useAsyncData";
 import { typingExamApi } from "../services/typingExamApi";
-import type { TypingExam } from "../types/typingExam.types";
+import type { ExamWithSpecification } from "../types/typingExam.types";
 import { ExamCard } from "../components/ExamCard";
 import { ErrorState, LoadingState } from "../components/AsyncState";
 
 type ScopeFilter = "ALL" | "CENTRAL" | "STATE";
 
 export function TypingExamsPage() {
-  const { data, loading, error } = useAsyncData(
-    () => typingExamApi.getTypingExams(),
+  // One request: every exam together with its summary specification.
+  const { data, loading, error, reload } = useAsyncData(
+    () => typingExamApi.getExamSpecificationList(),
     [],
   );
 
-  const exams = useMemo(() => data ?? [], [data]);
+  const items = useMemo(() => data ?? [], [data]);
   const [search, setSearch] = useState("");
   const [scope, setScope] = useState<ScopeFilter>("ALL");
   const [authority, setAuthority] = useState("ALL");
   const [language, setLanguage] = useState("ALL");
 
   const authorities = useMemo(
-    () => [...new Set(exams.map((exam) => exam.authority).filter(Boolean))].sort(),
-    [exams],
+    () =>
+      [
+        ...new Set(items.map(({ exam }) => exam.authority).filter(Boolean)),
+      ].sort(),
+    [items],
   );
 
   const languages = useMemo(
-    () => [...new Set(exams.map((exam) => exam.language).filter(Boolean))].sort(),
-    [exams],
+    () =>
+      [
+        ...new Set(
+          items.map(({ exam }) => exam.textMetadata.language).filter(Boolean),
+        ),
+      ].sort(),
+    [items],
   );
 
-  const filteredExams = useMemo(() => {
+  const filteredItems = useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    return exams.filter((exam: TypingExam) => {
-      const searchableFields = [exam.name, exam.code, exam.authority, exam.post, exam.state];
+    return items.filter(({ exam, specification }: ExamWithSpecification) => {
+      const searchableFields = [
+        exam.name,
+        exam.code,
+        exam.authority,
+        exam.post,
+        exam.state,
+        specification.quickFacts.officialName,
+      ];
       const matchesSearch =
-        !query || searchableFields.some((value) => value?.toLowerCase().includes(query));
+        !query ||
+        searchableFields.some((value) => value?.toLowerCase().includes(query));
       const matchesScope = scope === "ALL" || exam.scope === scope;
-      const matchesAuthority = authority === "ALL" || exam.authority === authority;
-      const matchesLanguage = language === "ALL" || exam.language === language;
+      const matchesAuthority =
+        authority === "ALL" || exam.authority === authority;
+      const matchesLanguage =
+        language === "ALL" || exam.textMetadata.language === language;
 
-      return matchesSearch && matchesScope && matchesAuthority && matchesLanguage;
+      return (
+        matchesSearch && matchesScope && matchesAuthority && matchesLanguage
+      );
     });
-  }, [exams, search, scope, authority, language]);
+  }, [items, search, scope, authority, language]);
 
   const resetFilters = () => {
     setSearch("");
@@ -54,7 +75,10 @@ export function TypingExamsPage() {
   };
 
   const hasActiveFilters =
-    search.trim() !== "" || scope !== "ALL" || authority !== "ALL" || language !== "ALL";
+    search.trim() !== "" ||
+    scope !== "ALL" ||
+    authority !== "ALL" ||
+    language !== "ALL";
 
   return (
     <div className="min-h-screen bg-[#f6f9ff] text-slate-900">
@@ -63,13 +87,15 @@ export function TypingExamsPage() {
           <div>
             <div className="mb-1 flex items-center gap-1.5 text-[10px] font-extrabold tracking-wider text-blue-700">
               <GraduationCap className="h-3.5 w-3.5" />
-              AKSHAR AI <span className="text-slate-300">/</span> EXAMINATION CATALOGUE
+              AKSHAR AI <span className="text-slate-300">/</span> EXAMINATION
+              CATALOGUE
             </div>
             <h1 className="text-xl font-black tracking-tight text-slate-950 sm:text-2xl">
               Typing Examinations
             </h1>
             <p className="mt-0.5 text-xs text-slate-500">
-              Explore government typing exams and practise with exam-specific passages.
+              Explore government typing exams and practise with exam-specific
+              passages.
             </p>
           </div>
 
@@ -78,8 +104,12 @@ export function TypingExamsPage() {
               <GraduationCap className="h-4 w-4" />
             </div>
             <div>
-              <p className="text-lg font-black leading-5 text-slate-950">{exams.length}</p>
-              <p className="text-[10px] font-semibold text-slate-500">Active Examinations</p>
+              <p className="text-lg font-black leading-5 text-slate-950">
+                {items.length}
+              </p>
+              <p className="text-[10px] font-semibold text-slate-500">
+                Active Examinations
+              </p>
             </div>
           </div>
         </section>
@@ -87,6 +117,7 @@ export function TypingExamsPage() {
         <section className="mt-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
           <div className="grid gap-2 md:grid-cols-[1.5fr_1fr_1fr]">
             <label className="relative block">
+              <span className="sr-only">Search examinations</span>
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
@@ -98,21 +129,31 @@ export function TypingExamsPage() {
             </label>
 
             <select
+              aria-label="Filter by authority"
               value={authority}
               onChange={(event) => setAuthority(event.target.value)}
               className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
             >
               <option value="ALL">All Authorities</option>
-              {authorities.map((item) => <option key={item} value={item}>{item}</option>)}
+              {authorities.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
             </select>
 
             <select
+              aria-label="Filter by language"
               value={language}
               onChange={(event) => setLanguage(event.target.value)}
               className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold capitalize text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
             >
               <option value="ALL">All Languages</option>
-              {languages.map((item) => <option key={item} value={item}>{item}</option>)}
+              {languages.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -125,13 +166,18 @@ export function TypingExamsPage() {
                 key={item}
                 type="button"
                 onClick={() => setScope(item)}
+                aria-pressed={scope === item}
                 className={`rounded-md px-3 py-1.5 text-[11px] font-bold transition ${
                   scope === item
                     ? "bg-blue-600 text-white"
                     : "border border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
                 }`}
               >
-                {item === "ALL" ? "All Exams" : item === "CENTRAL" ? "Central" : "State"}
+                {item === "ALL"
+                  ? "All Exams"
+                  : item === "CENTRAL"
+                    ? "Central"
+                    : "State"}
               </button>
             ))}
             {hasActiveFilters && (
@@ -149,41 +195,52 @@ export function TypingExamsPage() {
         <section className="mt-4">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-extrabold text-slate-950">Available Examinations</h2>
+              <h2 className="text-sm font-extrabold text-slate-950">
+                Available Examinations
+              </h2>
               <p className="text-[11px] text-slate-500">
                 Select an examination to view its details and requirements.
               </p>
             </div>
             <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-600">
-              {filteredExams.length} {filteredExams.length === 1 ? "Exam" : "Exams"} Found
+              {filteredItems.length}{" "}
+              {filteredItems.length === 1 ? "Exam" : "Exams"} Found
             </span>
           </div>
 
           {loading && <LoadingState label="Loading typing examinations..." />}
-          {!loading && error && <ErrorState message={error} />}
+          {!loading && error && <ErrorState message={error} onRetry={reload} />}
 
-          {!loading && !error && filteredExams.length > 0 && (
+          {!loading && !error && filteredItems.length > 0 && (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredExams.map((exam) => <ExamCard key={exam._id} exam={exam} />)}
+              {filteredItems.map((item) => (
+                <ExamCard key={item.exam._id} item={item} />
+              ))}
             </div>
           )}
 
-          {!loading && !error && filteredExams.length === 0 && (
+          {!loading && !error && filteredItems.length === 0 && (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white px-5 py-8 text-center">
               <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
                 <Search className="h-5 w-5" />
               </div>
-              <h3 className="mt-3 text-sm font-extrabold text-slate-900">No Examinations Found</h3>
+              <h3 className="mt-3 text-sm font-extrabold text-slate-900">
+                No Examinations Found
+              </h3>
               <p className="mx-auto mt-1 max-w-sm text-xs text-slate-500">
-                No examinations match your search or selected filters. Try changing your search terms.
+                {items.length === 0
+                  ? "No examinations are available right now."
+                  : "No examinations match your search or selected filters. Try changing your search terms."}
               </p>
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-blue-700"
-              >
-                Reset Filters
-              </button>
+              {items.length > 0 && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-blue-700"
+                >
+                  Reset Filters
+                </button>
+              )}
             </div>
           )}
         </section>

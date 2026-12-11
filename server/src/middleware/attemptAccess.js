@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
-import TypingAttempt from "../modules/akshar-ai-typing-module/models/TypingAttempt.js";
-import { fail } from "../modules/akshar-ai-typing-module/utils/http.js";
+import TypingAttempt from "../modules/typing-exam/models/TypingAttempt.js";
+import { fail } from "../modules/typing-exam/utils/http.js";
 
 // --------------------------------------------------
 // HASH GUEST ACCESS TOKEN

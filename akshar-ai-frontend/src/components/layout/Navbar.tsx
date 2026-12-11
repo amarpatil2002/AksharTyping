@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   Bell,
@@ -104,6 +104,11 @@ function getInitials(name?: string) {
 export function Navbar() {
   const { user, status, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  // Remember the current page, so login / register brings the user back here.
+  const fromState = {
+    from: `${location.pathname}${location.search}${location.hash}`,
+  };
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [examDropdownOpen, setExamDropdownOpen] = useState(false);
@@ -365,6 +370,7 @@ export function Navbar() {
             <>
               <Link
                 to={ROUTES.login}
+                state={fromState}
                 className="rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
               >
                 Log In
@@ -372,6 +378,7 @@ export function Navbar() {
 
               <Link
                 to={ROUTES.register}
+                state={fromState}
                 className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700"
               >
                 Register Free
@@ -633,6 +640,7 @@ export function Navbar() {
               <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-4">
                 <Link
                   to={ROUTES.login}
+                  state={fromState}
                   onClick={closeMenus}
                   className="rounded-xl border border-slate-200 py-3 text-center text-sm font-bold text-slate-700 transition hover:bg-slate-50"
                 >
@@ -641,6 +649,7 @@ export function Navbar() {
 
                 <Link
                   to={ROUTES.register}
+                  state={fromState}
                   onClick={closeMenus}
                   className="rounded-xl bg-blue-600 py-3 text-center text-sm font-bold text-white transition hover:bg-blue-700"
                 >

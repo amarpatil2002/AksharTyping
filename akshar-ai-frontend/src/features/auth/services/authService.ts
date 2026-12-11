@@ -57,10 +57,8 @@ export const authService = {
   },
 
   async getCurrentUser(): Promise<AuthUser> {
-    const response = await api.get<ApiResponse<{ user: AuthUser }>>(
-      "/api/v1/auth/profile",
-    );
-
+    const response =
+      await api.get<ApiResponse<{ user: AuthUser }>>("/api/v1/auth/me");
     return response.data.data.user;
   },
 

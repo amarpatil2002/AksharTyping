@@ -5,11 +5,11 @@ import cookieParser from "cookie-parser";
 
 //admin routes
 import adminAuthRoutes from "./modules/admin/admin-auth/adminAuth.routes.js";
-import adminTypingExamRoutes from "./modules/akshar-ai-typing-module/routes/admin.routes.js";
+import adminTypingExamRoutes from "./modules/typing-exam/routes/admin.routes.js";
 
 //user routes
 import authRoutes from "./modules/auth/auth.routes.js";
-import userTypingExamRoutes from "./modules/akshar-ai-typing-module/routes/user.routes.js";
+import userTypingExamRoutes from "./modules/typing-exam/routes/user.routes.js";
 import userProfileRoutes from "./modules/user-profile/routes/userProfile.routes.js";
 // import userPreferenceRoutes from "./modules/user-profile/routes/userPreference.routes.js";
 

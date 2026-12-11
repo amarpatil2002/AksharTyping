@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import TypingAttempt from "../modules/akshar-ai-typing-module/models/TypingAttempt.js";
+import TypingAttempt from "../modules/typing-exam/models/TypingAttempt.js";
 
 function isLegacyUniqueUserExamIndex(index) {
   const keys = Object.keys(index.key ?? {});

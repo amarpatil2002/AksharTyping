@@ -8,6 +8,16 @@ const AUTH_PATHS = new Set<string>([
   ROUTES.resetPassword,
 ]);
 
+// Query names that other pages may use to pass the return URL.
+const REDIRECT_QUERY_KEYS = [
+  "from",
+  "redirect",
+  "returnTo",
+  "returnUrl",
+  "next",
+
+];
+
 /**
  * Accepts only same-origin, in-app paths. Blocks open-redirects such as
  * "//evil.com", "/\evil.com", "https://evil.com" and control-character tricks,
@@ -28,4 +38,27 @@ export function getSafeRedirect(
   if (AUTH_PATHS.has(pathname)) return fallback;
 
   return value;
+}
+
+type LocationLike = { search: string; state: unknown };
+
+/**
+ * Where to go after login. Looks at router state first (`state.from`), then at
+ * the URL (`?from=`, `?redirect=`, `?returnTo=`, `?returnUrl=`, `?next=`).
+ * Use this in PublicRoute AND in LoginPage, so both always agree.
+ */
+export function getRedirectTarget(
+  location: LocationLike,
+  fallback: string = ROUTES.dashboard,
+): string {
+  const stateFrom = (location.state as { from?: unknown } | null)?.from;
+  const fromState = getSafeRedirect(stateFrom, "");
+  if (fromState) return fromState;
+
+  const params = new URLSearchParams(location.search);
+  for (const key of REDIRECT_QUERY_KEYS) {
+    const fromQuery = getSafeRedirect(params.get(key), "");
+    if (fromQuery) return fromQuery;
+  }
+  return fallback;
 }
