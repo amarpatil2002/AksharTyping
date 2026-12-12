@@ -4,6 +4,8 @@ export const ROUTES = Object.freeze({
   // ==========================================
 
   home: "/",
+  examGuide: "/exam-guide",
+  pricing: "/pricing",
 
   // ==========================================
   // PROFILE ROUTES
@@ -20,7 +22,8 @@ export const ROUTES = Object.freeze({
   typingResult: "/typing-exams/:examId/results/:attemptId",
   typingResultAnalytics: "/typing-exams/:examId/results/:attemptId/analytics",
 
-  // Practice routes
+  // home routes
+
   practice: "/practice",
   practiceWorkspace: "/practice/:language/:mode",
 

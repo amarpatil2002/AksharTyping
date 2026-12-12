@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, type ComponentType } from "react";
 import { Route, Routes } from "react-router-dom";
 
 import { ROUTES } from "../config/routes";
@@ -56,14 +56,6 @@ const ProfilePage = lazyNamed(
   () => import("../../features/profile/pages/ProfilePage"),
   "ProfilePage",
 );
-const ResultsPage = lazyNamed(
-  () => import("../../features/results/pages/ResultsPage"),
-  "ResultsPage",
-);
-const SettingsPage = lazyNamed(
-  () => import("../../features/settings/pages/SettingsPage"),
-  "SettingsPage",
-);
 
 const TypingExamsPage = lazyNamed(
   () => import("../../features/typing-exam/pages/TypingExamsPage"),
@@ -91,10 +83,39 @@ const PracticePage = lazy(
   () => import("../../features/practice/pages/PracticePage"),
 );
 
+const ExamGuidePage = lazyNamed(
+  () => import("../../features/exam-guide/pages/ExamGuide"),
+  "ExamGuidePage",
+);
+const PricingPage = lazyNamed(
+  () => import("../../features/pricing/pages/PricingPage"),
+  "PricingPage",
+);
+
 const NotFoundPage = lazyNamed(
   () => import("../../pages/NotFoundPage"),
   "NotFoundPage",
 );
+
+// ======================================================
+// SMOOTH PAGE LOADING
+//
+// Why pages used to "flash": the single <Suspense> at the top of the app
+// wrapped the whole <Routes>, so opening a not-yet-downloaded lazy page
+// replaced the ENTIRE screen (navbar included) with <RouteLoading />.
+//
+// Fix: the Suspense + fade now live in MainLayout / AuthRouteLayout (so the
+// navbar never disappears), and the main page chunks are preloaded when the
+// browser is idle, so they are usually ready before the click.
+// ======================================================
+
+function preloadTypingPages() {
+  void import("../../features/typing-exam/pages/TypingExamsPage");
+  void import("../../features/typing-exam/pages/ExamDetailsPage");
+  void import("../../features/typing-exam/pages/TypingWorkspacePage");
+  void import("../../features/exam-guide/pages/ExamGuide");
+  void import("../../features/pricing/pages/PricingPage");
+}
 
 // ======================================================
 // ROUTES
@@ -111,6 +132,15 @@ const NotFoundPage = lazyNamed(
 // ======================================================
 
 export function AppRoutes() {
+  // Download the main typing pages in the background after first paint.
+  useEffect(() => {
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void) => number;
+    };
+    if (w.requestIdleCallback) w.requestIdleCallback(preloadTypingPages);
+    else setTimeout(preloadTypingPages, 1500);
+  }, []);
+
   return (
     // Last-resort boundary for routes that sit outside any layout (practice).
     <Suspense fallback={<RouteLoading />}>
@@ -134,35 +164,31 @@ export function AppRoutes() {
             path={ROUTES.typingExamPattern}
             element={<ExamDetailsPage />}
           />
-          <Route
-            path={ROUTES.typingWorkspace}
-            element={<TypingWorkspacePage />}
-          />
           <Route path={ROUTES.typingResult} element={<TypingResultPage />} />
+          <Route path={ROUTES.practice} element={<PracticePage />} />
           <Route
             path={ROUTES.typingResultAnalytics}
             element={<TypingResultAnalyticsPage />}
           />
 
+          {/* ---- info pages (guest + logged-in) ---- */}
+          <Route path={ROUTES.examGuide} element={<ExamGuidePage />} />
+          <Route path={ROUTES.pricing} element={<PricingPage />} />
+
           {/* ---- 1c. LOGGED-IN ONLY ---- */}
           <Route element={<ProtectedRoute />}>
             <Route path={ROUTES.dashboard} element={<DashboardPage />} />
             <Route path={ROUTES.profile} element={<ProfilePage />} />
-            <Route path={ROUTES.results} element={<ResultsPage />} />
-            <Route path={ROUTES.settings} element={<SettingsPage />} />
+            {/* <Route path={ROUTES.results} element={<ResultsPage />} />
+            <Route path={ROUTES.settings} element={<SettingsPage />} /> */}
           </Route>
 
           {/* ---- 1d. NOT FOUND (keeps the navbar) ---- */}
           <Route path={ROUTES.notFound} element={<NotFoundPage />} />
         </Route>
 
-        {/* ==============================================
-            2. PRACTICE (no shell) - open to everyone
-            TODO: ROUTES.practiceWorkspace ("/practice/:language/:mode")
-            is defined but was never registered, so
-            ROUTES.practiceSession(...) links currently hit 404.
-        =============================================== */}
-        <Route path={ROUTES.practice} element={<PracticePage />} />
+        {/* Typing exam workspace runs without the site navbar. */}
+        <Route path={ROUTES.typingWorkspace} element={<TypingWorkspacePage />} />
 
         {/* ==============================================
             3. AUTH PAGES

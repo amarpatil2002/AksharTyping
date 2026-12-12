@@ -1,4 +1,5 @@
 import { Router } from "express";
+import asyncHandler from "../../../utils/asyncHandler.js";
 
 import {
   verifyToken,
@@ -20,6 +21,7 @@ import {
 } from "../validators/user.validation.js";
 
 const router = Router();
+const handle = asyncHandler;
 
 /**
  * =========================================================
@@ -28,23 +30,26 @@ const router = Router();
  */
 
 // Active exams
-router.get("/exams", controller.listActiveExams);
+router.get("/exams", handle(controller.listActiveExams));
 
-router.get("/exams/exam-details/:examId", controller.getExamDetails);
+router.get("/exams/exam-details/:examId", handle(controller.getExamDetails));
 
 // Exam specifications
-router.get("/exams/exam-specifications", controller.getExamSpecifications);
+router.get(
+  "/exams/exam-specifications",
+  handle(controller.getExamSpecifications),
+);
 
 router.get(
   "/exams/exam-specifications/:examId",
-  controller.getExamSpecification,
+  handle(controller.getExamSpecification),
 );
 
 // Active passages
 router.get(
   "/passages",
   validateRequest(passageListQuery, "query"),
-  controller.listActivePassages,
+  handle(controller.listActivePassages),
 );
 
 /**
@@ -58,7 +63,7 @@ router.post(
   "/attempts/start",
   optionalVerifyToken,
   validateRequest(startAttemptBody),
-  controller.startAttempt,
+  handle(controller.startAttempt),
 );
 
 // Submit demo or authenticated attempt
@@ -68,7 +73,7 @@ router.post(
   validateRequest(attemptIdParams, "params"),
   authorizeAttemptAccess,
   validateRequest(submitAttemptBody),
-  controller.submitAttempt,
+  handle(controller.submitAttempt),
 );
 
 // Get result summary
@@ -77,7 +82,7 @@ router.get(
   optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
   authorizeAttemptAccess,
-  controller.getResultSummary,
+  handle(controller.getResultSummary),
 );
 
 // Get result analytics
@@ -86,7 +91,7 @@ router.get(
   optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
   authorizeAttemptAccess,
-  controller.getResultAnalytics,
+  handle(controller.getResultAnalytics),
 );
 
 // Get stored analytics
@@ -95,7 +100,7 @@ router.get(
   optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
   authorizeAttemptAccess,
-  controller.getStoredResultAnalytics,
+  handle(controller.getStoredResultAnalytics),
 );
 
 // Get individual result details
@@ -105,7 +110,7 @@ router.get(
   validateRequest(attemptIdParams, "params"),
   validateRequest(resultDetailsQuery, "query"),
   authorizeAttemptAccess,
-  controller.getResultDetails,
+  handle(controller.getResultDetails),
 );
 
 // Complete result view — clears guest demo cookie
@@ -115,7 +120,7 @@ router.post(
   optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
   authorizeAttemptAccess,
-  controller.completeResultView,
+  handle(controller.completeResultView),
 );
 
 // Get attempt — guest or authenticated demo access
@@ -124,7 +129,7 @@ router.get(
   optionalVerifyToken,
   validateRequest(attemptIdParams, "params"),
   authorizeAttemptAccess,
-  controller.getAttempt,
+  handle(controller.getAttempt),
 );
 
 export default router;

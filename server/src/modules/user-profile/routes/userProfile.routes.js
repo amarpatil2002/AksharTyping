@@ -1,4 +1,5 @@
 import { Router } from "express";
+import asyncHandler from "../../../utils/asyncHandler.js";
 
 import {
   getCompleteProfile,
@@ -22,6 +23,7 @@ import {
 } from "../validations/userProfile.validation.js";
 
 const router = Router();
+const handle = asyncHandler;
 
 const requireNormalUser = (req, res, next) => {
   if (req.user?.role !== "user") {
@@ -39,39 +41,39 @@ router.use(verifyToken);
 router.use(requireNormalUser);
 
 // Complete profile
-router.get("/profile", getCompleteProfile);
+router.get("/profile", handle(getCompleteProfile));
 
 // Account information
 router.patch(
   "/profile/account",
   validateRequest(updateUserSchema, "body"),
-  updateUserAccount,
+  handle(updateUserAccount),
 );
 
 // Personal profile
-router.get("/profile/personal", getPersonalProfile);
+router.get("/profile/personal", handle(getPersonalProfile));
 
 router.patch(
   "/profile/personal",
   validateRequest(updatePersonalProfileSchema, "body"),
-  updatePersonalProfile,
+  handle(updatePersonalProfile),
 );
 
 // Candidate profile
-router.get("/profile/candidate", getCandidateProfile);
+router.get("/profile/candidate", handle(getCandidateProfile));
 
 router.patch(
   "/profile/candidate",
   validateRequest(updateCandidateProfileSchema, "body"),
-  updateCandidateProfile,
+  handle(updateCandidateProfile),
 );
 
 // Avatar upload route should be added separately
 // after implementing the avatar controller and upload middleware.
-router.get("/profile/avatar", getAvatar);
+router.get("/profile/avatar", handle(getAvatar));
 
 // router.patch("/profile/avatar", uploadAvatar.single("avatar"), updateAvatar);
 
-router.delete("/profile/avatar", removeAvatar);
+router.delete("/profile/avatar", handle(removeAvatar));
 
 export default router;

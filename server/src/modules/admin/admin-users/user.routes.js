@@ -1,4 +1,5 @@
 import { Router } from "express";
+import asyncHandler from "../../../utils/asyncHandler.js";
 
 import {
   createUser,
@@ -6,44 +7,45 @@ import {
   getUserById,
   updateUser,
   deleteUser,
-} from "../../controllers/admin/user.controller.js";
+} from "./user.controller.js";
 
-import { verifyToken } from "../../middleware/auth.js";
-import { authorizeAdmin } from "../../middleware/authorizeAdmin.js";
-import { validateRequest } from "../../middleware/validateRequest.js";
+import { verifyToken } from "../../../middleware/verifyToken.js";
+import { requireRole } from "../../../middleware/requireRole.js";
+import { validateRequest } from "../../../middleware/validateRequest.js";
 
 import {
   createUserSchema,
   updateUserSchema,
   userIdParamsSchema,
   getUsersQuerySchema,
-} from "../../validators/admin/user.validator.js";
+} from "./user.validator.js";
 
 const router = Router();
+const handle = asyncHandler;
 
-router.use(verifyToken, authorizeAdmin);
+router.use(verifyToken, requireRole("admin"));
 
-router.post("/", validateRequest(createUserSchema), createUser);
+router.post("/", validateRequest(createUserSchema), handle(createUser));
 
-router.get("/", validateRequest(getUsersQuerySchema, "query"), getAllUsers);
+router.get("/", validateRequest(getUsersQuerySchema, "query"), handle(getAllUsers));
 
 router.get(
   "/:userId",
   validateRequest(userIdParamsSchema, "params"),
-  getUserById,
+  handle(getUserById),
 );
 
 router.patch(
   "/:userId",
   validateRequest(userIdParamsSchema, "params"),
   validateRequest(updateUserSchema),
-  updateUser,
+  handle(updateUser),
 );
 
 router.delete(
   "/:userId",
   validateRequest(userIdParamsSchema, "params"),
-  deleteUser,
+  handle(deleteUser),
 );
 
 export default router;

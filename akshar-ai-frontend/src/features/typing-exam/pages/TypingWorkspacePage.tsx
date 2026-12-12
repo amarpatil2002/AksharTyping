@@ -9,24 +9,30 @@ import {
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
+  Activity,
   ArrowDownToLine,
   ArrowLeftRight,
   CheckCircle2,
   Clock3,
   Columns2,
+  Delete as BackspaceIcon,
   Eye,
   EyeOff,
   FileText,
   Highlighter,
   Keyboard,
+  BellRing,
   Maximize2,
   Minimize2,
+  PanelTopClose,
+  PanelTopOpen,
   RotateCcw,
   Rows2,
   Send,
   ShieldAlert,
   Volume2,
   VolumeX,
+  Zap,
 } from "lucide-react";
 
 import { ROUTES } from "../../../app/config/routes";
@@ -39,6 +45,7 @@ import {
 } from "../../profile/services/profileApi";
 import { typingExamApi } from "../services/typingExamApi";
 import type {
+  ExamSpecification,
   SubmitAttemptResponse,
   TypingInputEvent,
 } from "../types/typingExam.types";
@@ -108,6 +115,15 @@ function diffEdit(prev: string, next: string, selectionAfter: number) {
     inserted: next.slice(prefix, prefix + insertedLength),
     deleted: prev.slice(prefix, prefix + deletedLength),
   };
+}
+
+// Looks up one exam interface rule (for example the Backspace rule) in the
+// specification the server sends. Matches on the rule's feature name.
+function findRuleStatus(
+  rules: ExamSpecification["interfaceRules"],
+  pattern: RegExp,
+) {
+  return rules.find((rule) => pattern.test(rule.feature))?.status;
 }
 
 const cleanLabel = (value?: string | null) => (value ?? "").replace(/_/g, " ");
@@ -278,30 +294,42 @@ const THEME_ORDER: ThemeKey[] = ["blue", "light", "sepia", "dark"];
 // ---------------------------------------------------------------------------
 // Small presentational helpers for the control ribbon
 // ---------------------------------------------------------------------------
-function ToolGroup({
+function ToolGroup({ children }: { label?: string; children: ReactNode }) {
+  return <div className="flex shrink-0 items-center gap-1">{children}</div>;
+}
+
+function ToolDivider() {
+  return <span className="h-5 w-px shrink-0 bg-current opacity-20" />;
+}
+
+function StatPill({
+  t,
   label,
-  children,
+  value,
 }: {
+  t: ThemeTokens;
   label: string;
-  children: ReactNode;
+  value: string;
 }) {
   return (
-    <div className="flex items-center gap-1.5">
-      <span className="hidden text-[10px] font-extrabold uppercase tracking-wider opacity-60 xl:inline">
+    <div
+      className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] ${t.chip.replace(/hover:\S+/g, "")}`}
+    >
+      <span className="text-[9px] font-extrabold uppercase tracking-wide opacity-60">
         {label}
       </span>
-      {children}
+      <span className="font-mono font-bold">{value}</span>
     </div>
   );
 }
 
-function ToolDivider() {
-  return <span className="hidden h-5 w-px bg-current opacity-20 lg:block" />;
-}
-
+// Compact icon button. With showState, a small dot shows ON (green) or OFF
+// (grey) and the tooltip says which.
 function ToolButton({
   t,
   active = false,
+  showState = false,
+  disabled = false,
   onClick,
   icon,
   children,
@@ -309,23 +337,37 @@ function ToolButton({
 }: {
   t: ThemeTokens;
   active?: boolean;
+  showState?: boolean;
+  // Locked by the exam rules.
+  disabled?: boolean;
   onClick: () => void;
   icon?: ReactNode;
   children?: ReactNode;
   title: string;
 }) {
+  const label = showState ? `${title} (${active ? "On" : "Off"})` : title;
   return (
     <button
       type="button"
       onClick={onClick}
-      title={title}
+      title={label}
+      aria-label={label}
       aria-pressed={active}
-      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition ${
+      disabled={disabled}
+      className={`relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-1 rounded-md border px-1.5 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-60 ${
         active ? t.chipActive : t.chip
       }`}
     >
       {icon}
       {children}
+      {showState && (
+        <span
+          aria-hidden="true"
+          className={`absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full ${
+            active ? "bg-emerald-300" : "bg-slate-400/70"
+          }`}
+        />
+      )}
     </button>
   );
 }
@@ -356,11 +398,19 @@ export function TypingWorkspacePage() {
   const [fontSize, setFontSize] = useState(19);
   const [lineHeight, setLineHeight] = useState("1.8");
   const [showPassage, setShowPassage] = useState(true);
-  const [liveHighlight, setLiveHighlight] = useState(true);
-  const [autoScroll, setAutoScroll] = useState(true);
+  // Guides are off by default; candidates switch on what helps them.
+  const [liveHighlight, setLiveHighlight] = useState(false);
+  const [autoScroll, setAutoScroll] = useState(false);
   const [strictMode, setStrictMode] = useState(false);
   const [keySound, setKeySound] = useState(false);
-  const [focusMode, setFocusMode] = useState(false);
+  // When off, Backspace / Delete are blocked (some exams do not allow them).
+  const [backspaceOn, setBackspaceOn] = useState(true);
+  const [toolbarVisible, setToolbarVisible] = useState(true);
+  const [showStats, setShowStats] = useState(true);
+  const [errorFlash, setErrorFlash] = useState(false);
+  const [errorBeep, setErrorBeep] = useState(false);
+  const [flash, setFlash] = useState(false);
+  const flashTimerRef = useRef<number | null>(null);
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState(false);
 
   // The exam clock starts on the first keystroke, not when the page opens.
@@ -371,6 +421,13 @@ export function TypingWorkspacePage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [autoSubmitting, setAutoSubmitting] = useState(false);
 
+  const preStrictRef = useRef<{
+    liveHighlight: boolean;
+    autoScroll: boolean;
+    errorFlash: boolean;
+    errorBeep: boolean;
+    showStats: boolean;
+  } | null>(null);
   const timelineRef = useRef<TimelineEntry[]>([]);
   const inputEventsRef = useRef<TypingInputEvent[]>([]);
   const nextMarkMsRef = useRef(MINUTE_MS);
@@ -466,8 +523,40 @@ export function TypingWorkspacePage() {
       null
     : null;
 
+  // The exam specification (interface rules) decides the defaults below.
+  const { data: startData, loading: specLoading } = useAsyncData(
+    () => typingExamApi.getExamStartData(examId),
+    [examId],
+  );
+
   const exam = exams?.find((item) => item._id === examId);
   const passage = passages?.find((item) => item._id === passageId);
+
+  const specification =
+    startData && startData.exam._id === examId ? startData.specification : null;
+  const interfaceRules = specification?.interfaceRules ?? [];
+
+  // Backspace: NOT_ALLOWED turns it off and locks it; anything else (or no
+  // rule at all) leaves it on.
+  const backspaceLocked =
+    findRuleStatus(interfaceRules, /back\s*space/i) === "NOT_ALLOWED";
+  const backspaceDefault = !backspaceLocked;
+  // Copy / paste / right-click stay blocked unless the exam says ALLOWED.
+  const clipboardBlocked =
+    findRuleStatus(interfaceRules, /copy|paste|cut|clipboard/i) !== "ALLOWED";
+  // Spell check only when the exam allows or requires it.
+  const spellStatus = findRuleStatus(interfaceRules, /spell|auto.?correct/i);
+  const spellCheckOn = spellStatus === "ALLOWED" || spellStatus === "REQUIRED";
+
+  // Apply the server defaults once, before the candidate starts.
+  const defaultsAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!specification || defaultsAppliedRef.current) return;
+    defaultsAppliedRef.current = true;
+    setBackspaceOn(backspaceDefault);
+  }, [specification, backspaceDefault]);
+
+  const backspaceBlocked = backspaceLocked || !backspaceOn;
 
   // Everything below comes from the backend: no hardcoded duration or labels.
   const durationSeconds =
@@ -535,6 +624,16 @@ export function TypingWorkspacePage() {
     const prev = typedTextRef.current;
     if (next === prev) return;
 
+    // Backspace off: refuse any edit that removes text. React puts the old
+    // text back because the state is not updated.
+    if (
+      backspaceBlocked &&
+      diffEdit(prev, next, el.selectionStart ?? next.length).deleted.length > 0
+    ) {
+      showToast("Backspace is turned off.");
+      return;
+    }
+
     // First keystroke starts the exam clock.
     if (startPerfRef.current === null && next.length > 0) {
       startPerfRef.current = performance.now();
@@ -575,13 +674,23 @@ export function TypingWorkspacePage() {
 
     const words = next.normalize("NFC").trim();
     const wordList = words === "" ? [] : words.split(/\s+/);
+
+    // A word was just completed (space typed): was it right?
+    const completedWord =
+      /\s$/.test(next) && wordList.length > lastWordCountRef.current;
+    const wordWrong =
+      completedWord &&
+      referenceWords[wordList.length - 1] !== wordList[wordList.length - 1];
+
     if (keySound && next.length > 0) {
-      if (/\s$/.test(next) && wordList.length > lastWordCountRef.current) {
-        const idx = wordList.length - 1;
-        playKeySound(referenceWords[idx] !== wordList[idx]);
-      } else {
-        playKeySound(false);
-      }
+      playKeySound(wordWrong);
+    } else if (errorBeep && wordWrong) {
+      playKeySound(true);
+    }
+    if (errorFlash && wordWrong) {
+      setFlash(true);
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = window.setTimeout(() => setFlash(false), 350);
     }
     lastWordCountRef.current = wordList.length;
   };
@@ -628,22 +737,45 @@ export function TypingWorkspacePage() {
     }
   };
 
+  // Strict mode hides every guide. Turning it off puts back what was there.
   const toggleStrictMode = () => {
     if (!strictMode) {
+      preStrictRef.current = {
+        liveHighlight,
+        autoScroll,
+        errorFlash,
+        errorBeep,
+        showStats,
+      };
       setStrictMode(true);
       setLiveHighlight(false);
-      setThemeKey("blue");
-      showToast("Strict mode on: live highlights are hidden.");
+      setAutoScroll(false);
+      setErrorFlash(false);
+      setErrorBeep(false);
+      setShowStats(false);
+      showToast("Strict mode on: guides and stats are hidden.");
     } else {
+      const saved = preStrictRef.current;
+      preStrictRef.current = null;
       setStrictMode(false);
-      setLiveHighlight(true);
-      showToast("Practice guide restored.");
+      if (saved) {
+        setLiveHighlight(saved.liveHighlight);
+        setAutoScroll(saved.autoScroll);
+        setErrorFlash(saved.errorFlash);
+        setErrorBeep(saved.errorBeep);
+        setShowStats(saved.showStats);
+      }
+      showToast("Strict mode off.");
     }
   };
 
-  const toggleHighlight = () => {
-    setLiveHighlight((value) => !value);
-    if (!liveHighlight) setStrictMode(false);
+  // Flip a guide. Switching one ON while strict mode is on ends strict mode.
+  const toggleGuide = (current: boolean, setter: (value: boolean) => void) => {
+    if (strictMode && !current) {
+      preStrictRef.current = null;
+      setStrictMode(false);
+    }
+    setter(!current);
   };
 
   const resetOptions = () => {
@@ -655,11 +787,16 @@ export function TypingWorkspacePage() {
     setFontSize(19);
     setLineHeight("1.8");
     setShowPassage(true);
-    setLiveHighlight(true);
-    setAutoScroll(true);
+    setLiveHighlight(false);
+    setAutoScroll(false);
     setStrictMode(false);
     setKeySound(false);
-    setFocusMode(false);
+    setToolbarVisible(true);
+    setShowStats(true);
+    setErrorFlash(false);
+    setErrorBeep(false);
+    setBackspaceOn(backspaceDefault);
+    preStrictRef.current = null;
     showToast("Workspace options reset.");
   };
 
@@ -676,12 +813,20 @@ export function TypingWorkspacePage() {
 
   const telemetry = useMemo(() => {
     if (typedText.length === 0) {
-      return { net: 0, gross: 0, accuracy: 100 };
+      return { net: 0, gross: 0, accuracy: 100, errors: 0 };
     }
     let correct = 0;
     typedWords.forEach((word, i) => {
       if (referenceWords[i] === word) correct++;
     });
+    // The word still being typed is not counted as an error yet.
+    const completed = /\s$/.test(typedText)
+      ? typedWords.length
+      : Math.max(0, typedWords.length - 1);
+    let errors = 0;
+    for (let i = 0; i < completed; i++) {
+      if (typedWords[i] !== referenceWords[i]) errors++;
+    }
     // Floor the clock at 5s so the first seconds don't show huge spikes.
     const minutes = Math.max(elapsedSeconds, 5) / 60;
     return {
@@ -693,6 +838,7 @@ export function TypingWorkspacePage() {
         typedWords.length > 0
           ? Math.round((correct / typedWords.length) * 100)
           : 100,
+      errors,
     };
   }, [
     typedText,
@@ -854,7 +1000,7 @@ export function TypingWorkspacePage() {
     return () => window.removeEventListener("keydown", handleShortcut);
   });
 
-  if (examsLoading || passagesLoading) {
+  if (examsLoading || passagesLoading || specLoading) {
     return (
       <div className="fixed inset-0 z-40 grid place-items-center bg-[#edf3ff] px-4">
         <LoadingState label="Preparing your typing workspace..." />
@@ -941,14 +1087,14 @@ export function TypingWorkspacePage() {
       {/* Row 1: exam identity, timer, live telemetry, primary actions       */}
       {/* ------------------------------------------------------------------ */}
       <header
-        className={`z-30 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b px-4 py-2.5 sm:px-6 ${t.header}`}
+        className={`z-30 flex shrink-0 flex-nowrap items-center justify-between gap-3 border-b px-4 py-2 sm:px-6 ${t.header}`}
       >
         <div className="flex min-w-0 items-center gap-3">
-          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/15">
+          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/15">
             <Keyboard size={20} />
           </div>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-nowrap items-center gap-2 overflow-hidden">
               <h1 className="truncate text-sm font-extrabold tracking-tight sm:text-base">
                 {exam.name}
               </h1>
@@ -970,16 +1116,16 @@ export function TypingWorkspacePage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          {displayName && !focusMode && (
+        <div className="flex shrink-0 flex-nowrap items-center gap-2">
+          {displayName && (
             <div
-              className="hidden max-w-48 items-center gap-2 text-xs font-semibold xl:flex"
+              className="flex max-w-48 items-center gap-2 text-xs font-semibold"
               title={profile?.email ?? undefined}
             >
               <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/15 text-[11px] font-black uppercase">
                 {displayName.charAt(0)}
               </span>
-              <span className="truncate">{displayName}</span>
+              <span className="hidden truncate md:inline">{displayName}</span>
             </div>
           )}
 
@@ -1001,34 +1147,25 @@ export function TypingWorkspacePage() {
             )}
           </div>
 
-          <div className="hidden items-center gap-2 md:flex">
-            <div className="min-w-[78px] rounded-xl bg-white/10 px-3 py-1 text-center">
-              <span className="block text-[9px] font-extrabold uppercase tracking-wider text-blue-200">
-                Net / Gross
-              </span>
-              <span className="font-mono text-sm font-extrabold">
-                {telemetry.net}
-                <span className="opacity-50">/</span>
-                <span className="opacity-75">{telemetry.gross}</span>
-              </span>
-            </div>
-            <div className="min-w-[70px] rounded-xl bg-white/10 px-3 py-1 text-center">
-              <span className="block text-[9px] font-extrabold uppercase tracking-wider text-emerald-200">
-                Accuracy
-              </span>
-              <span className="font-mono text-sm font-extrabold">
-                {telemetry.accuracy}%
-              </span>
-            </div>
-            <div className="min-w-[82px] rounded-xl bg-white/10 px-3 py-1 text-center">
-              <span className="block text-[9px] font-extrabold uppercase tracking-wider text-blue-200">
-                Words
-              </span>
-              <span className="font-mono text-sm font-extrabold">
-                {typedWords.length} / {totalPassageWords}
-              </span>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setToolbarVisible((v) => !v)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-bold transition hover:bg-white/20"
+            title={toolbarVisible ? "Hide the toolbar" : "Show the toolbar"}
+            aria-label={
+              toolbarVisible ? "Hide the toolbar" : "Show the toolbar"
+            }
+            aria-pressed={toolbarVisible}
+          >
+            {toolbarVisible ? (
+              <PanelTopClose size={15} />
+            ) : (
+              <PanelTopOpen size={15} />
+            )}
+            <span className="hidden lg:inline">
+              {toolbarVisible ? "Hide toolbar" : "Show toolbar"}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -1067,197 +1204,221 @@ export function TypingWorkspacePage() {
       {/* ------------------------------------------------------------------ */}
       {/* Row 2: workspace controls ribbon                                   */}
       {/* ------------------------------------------------------------------ */}
-      {!focusMode && (
+      {toolbarVisible && (
         <div
-          className={`z-20 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b px-4 py-2 text-xs sm:px-6 ${t.bar}`}
+          className={`z-20 flex shrink-0 flex-nowrap items-center gap-3 overflow-x-auto whitespace-nowrap border-b px-3 py-1.5 text-xs [scrollbar-width:thin] ${t.bar}`}
         >
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <ToolGroup label="Layout">
-              <ToolButton
-                t={t}
-                active={layout === "vertical"}
-                onClick={() => setLayout("vertical")}
-                icon={<Columns2 size={14} />}
-                title="Passage and typing side by side"
-              >
-                Vertical
-              </ToolButton>
-              <ToolButton
-                t={t}
-                active={layout === "horizontal"}
-                onClick={() => setLayout("horizontal")}
-                icon={<Rows2 size={14} />}
-                title="Passage on top, typing below"
-              >
-                Horizontal
-              </ToolButton>
-              <ToolButton
-                t={t}
-                onClick={() =>
-                  setRatio((r) => (r === "50:50" ? "60:40" : "50:50"))
-                }
-                title="Switch pane ratio"
-              >
-                <span className="font-mono">{ratio}</span>
-              </ToolButton>
-              <ToolButton
-                t={t}
-                active={swapped}
-                onClick={() => setSwapped((v) => !v)}
-                icon={<ArrowLeftRight size={14} />}
-                title="Swap passage and typing panes"
+          <ToolGroup>
+            <ToolButton
+              t={t}
+              active={layout === "vertical"}
+              onClick={() => setLayout("vertical")}
+              icon={<Columns2 size={14} />}
+              title="Vertical layout: passage and typing side by side"
+            />
+            <ToolButton
+              t={t}
+              active={layout === "horizontal"}
+              onClick={() => setLayout("horizontal")}
+              icon={<Rows2 size={14} />}
+              title="Horizontal layout: passage on top, typing below"
+            />
+            <ToolButton
+              t={t}
+              onClick={() =>
+                setRatio((r) => (r === "50:50" ? "60:40" : "50:50"))
+              }
+              title="Switch pane ratio"
+            >
+              <span className="font-mono">{ratio}</span>
+            </ToolButton>
+            <ToolButton
+              t={t}
+              active={swapped}
+              onClick={() => setSwapped((v) => !v)}
+              icon={<ArrowLeftRight size={14} />}
+              title="Swap passage and typing panes"
+            />
+          </ToolGroup>
+
+          <ToolDivider />
+
+          <ToolGroup>
+            {THEME_ORDER.map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setThemeKey(key)}
+                title={`Theme: ${THEMES[key].label}`}
+                aria-label={`Theme: ${THEMES[key].label}`}
+                aria-pressed={themeKey === key}
+                className={`h-5 w-5 shrink-0 rounded-full border transition ${THEMES[key].swatch} ${
+                  themeKey === key
+                    ? "ring-2 ring-blue-500 ring-offset-1 ring-offset-transparent"
+                    : "opacity-80 hover:opacity-100"
+                }`}
               />
-            </ToolGroup>
+            ))}
+          </ToolGroup>
 
-            <ToolDivider />
+          <ToolDivider />
 
-            <ToolGroup label="Theme">
-              {THEME_ORDER.map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setThemeKey(key)}
-                  title={THEMES[key].label}
-                  aria-pressed={themeKey === key}
-                  className={`h-8 rounded-lg border px-2.5 text-xs font-bold transition ${THEMES[key].swatch} ${
-                    themeKey === key
-                      ? "ring-2 ring-blue-500 ring-offset-1 ring-offset-transparent"
-                      : "opacity-80 hover:opacity-100"
-                  }`}
-                >
-                  {THEMES[key].label}
-                </button>
+          <ToolGroup>
+            <select
+              value={activeFont.key}
+              onChange={(e) => setFontKey(e.target.value as FontKey)}
+              title="Font family"
+              className={`h-7 rounded-md border px-1.5 text-[11px] font-bold outline-none focus:ring-2 focus:ring-blue-500 ${t.select}`}
+            >
+              {fontOptions.map((option) => (
+                <option key={option.key} value={option.key}>
+                  {option.label}
+                </option>
               ))}
-            </ToolGroup>
-
-            <ToolDivider />
-
-            <ToolGroup label="Text">
-              <select
-                value={activeFont.key}
-                onChange={(e) => setFontKey(e.target.value as FontKey)}
-                title="Font family"
-                className={`h-8 rounded-lg border px-2 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500 ${t.select}`}
+            </select>
+            <div
+              className={`inline-flex h-7 items-center overflow-hidden rounded-md border text-[11px] ${t.chip.replace(/hover:\S+/g, "")}`}
+            >
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.max(14, s - 2))}
+                className="px-2 font-extrabold hover:bg-black/5"
+                title="Decrease font size"
               >
-                {fontOptions.map((option) => (
-                  <option key={option.key} value={option.key}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <div
-                className={`inline-flex h-8 items-center overflow-hidden rounded-lg border ${t.chip}`}
+                A-
+              </button>
+              <span className="px-1 font-mono text-[10px] font-bold">
+                {fontSize}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.min(32, s + 2))}
+                className="px-2 font-extrabold hover:bg-black/5"
+                title="Increase font size"
               >
-                <button
-                  type="button"
-                  onClick={() => setFontSize((s) => Math.max(14, s - 2))}
-                  className="px-2.5 font-extrabold hover:bg-black/5"
-                  title="Decrease font size"
-                >
-                  A-
-                </button>
-                <span className="px-1.5 font-mono text-[11px] font-bold">
-                  {fontSize}px
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setFontSize((s) => Math.min(32, s + 2))}
-                  className="px-2.5 font-extrabold hover:bg-black/5"
-                  title="Increase font size"
-                >
-                  A+
-                </button>
-              </div>
-              <select
-                value={lineHeight}
-                onChange={(e) => setLineHeight(e.target.value)}
-                title="Line spacing"
-                className={`h-8 rounded-lg border px-2 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500 ${t.select}`}
-              >
-                <option value="1.5">1.5x</option>
-                <option value="1.8">1.8x</option>
-                <option value="2.1">2.1x</option>
-              </select>
-            </ToolGroup>
-          </div>
+                A+
+              </button>
+            </div>
+            <select
+              value={lineHeight}
+              onChange={(e) => setLineHeight(e.target.value)}
+              title="Line spacing"
+              className={`h-7 rounded-md border px-1.5 text-[11px] font-bold outline-none focus:ring-2 focus:ring-blue-500 ${t.select}`}
+            >
+              <option value="1.5">1.5x</option>
+              <option value="1.8">1.8x</option>
+              <option value="2.1">2.1x</option>
+            </select>
+          </ToolGroup>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {showStats && (
+              <>
+                <StatPill
+                  t={t}
+                  label="WPM"
+                  value={`${telemetry.net}/${telemetry.gross}`}
+                />
+                <StatPill t={t} label="Acc" value={`${telemetry.accuracy}%`} />
+                <StatPill
+                  t={t}
+                  label="Words"
+                  value={`${typedWords.length}/${totalPassageWords}`}
+                />
+                <StatPill t={t} label="Err" value={String(telemetry.errors)} />
+                <ToolDivider />
+              </>
+            )}
             <ToolButton
               t={t}
               active={showPassage}
+              showState
               onClick={() => setShowPassage((v) => !v)}
-              icon={showPassage ? <Eye size={13} /> : <EyeOff size={13} />}
-              title="Show or hide the original passage"
-            >
-              Passage
-            </ToolButton>
+              icon={showPassage ? <Eye size={14} /> : <EyeOff size={14} />}
+              title="Show original passage"
+            />
             <ToolButton
               t={t}
               active={liveHighlight}
-              onClick={toggleHighlight}
-              icon={<Highlighter size={13} />}
-              title="Highlight the current word and mark mistakes live"
-            >
-              Highlight guide
-            </ToolButton>
+              showState
+              onClick={() => toggleGuide(liveHighlight, setLiveHighlight)}
+              icon={<Highlighter size={14} />}
+              title="Highlight guide"
+            />
             <ToolButton
               t={t}
               active={autoScroll}
-              onClick={() => setAutoScroll((v) => !v)}
-              icon={<ArrowDownToLine size={13} />}
-              title="Scroll the passage as you type"
-            >
-              Auto-scroll
-            </ToolButton>
+              showState
+              onClick={() => toggleGuide(autoScroll, setAutoScroll)}
+              icon={<ArrowDownToLine size={14} />}
+              title="Auto-scroll passage"
+            />
             <ToolButton
               t={t}
               active={strictMode}
+              showState
               onClick={toggleStrictMode}
-              icon={<ShieldAlert size={13} />}
-              title="Exam hall mode: hides live highlights"
-            >
-              Strict mode
-            </ToolButton>
+              icon={<ShieldAlert size={14} />}
+              title="Strict mode (exam hall: hides guides and stats)"
+            />
             <ToolButton
               t={t}
               active={keySound}
+              showState
               onClick={() => setKeySound((v) => !v)}
-              icon={keySound ? <Volume2 size={13} /> : <VolumeX size={13} />}
-              title="Keystroke sound"
-            >
-              Key sound
-            </ToolButton>
+              icon={keySound ? <Volume2 size={14} /> : <VolumeX size={14} />}
+              title="Key sound"
+            />
             <ToolButton
               t={t}
-              onClick={() => setFocusMode(true)}
-              icon={<Minimize2 size={13} />}
-              title="Hide this toolbar"
-            >
-              Focus
-            </ToolButton>
-            <span className="mx-0.5 hidden h-5 w-px bg-current opacity-20 lg:block" />
+              active={!backspaceBlocked}
+              showState
+              disabled={backspaceLocked}
+              onClick={() => setBackspaceOn((v) => !v)}
+              icon={<BackspaceIcon size={14} />}
+              title={
+                backspaceLocked
+                  ? "Backspace / Delete: not allowed in this exam"
+                  : "Backspace / Delete keys"
+              }
+            />
+            <ToolDivider />
+            <ToolButton
+              t={t}
+              active={showStats}
+              showState
+              onClick={() => toggleGuide(showStats, setShowStats)}
+              icon={<Activity size={14} />}
+              title="Live stats"
+            />
+            <ToolButton
+              t={t}
+              active={errorFlash}
+              showState
+              onClick={() => toggleGuide(errorFlash, setErrorFlash)}
+              icon={<Zap size={14} />}
+              title="Error flash (typing box flashes on a wrong word)"
+            />
+            <ToolButton
+              t={t}
+              active={errorBeep}
+              showState
+              onClick={() => toggleGuide(errorBeep, setErrorBeep)}
+              icon={<BellRing size={14} />}
+              title="Error beep (beep on a wrong word)"
+            />
+            <ToolDivider />
             <button
               type="button"
               onClick={resetOptions}
-              title="Restore default workspace options"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+              title="Reset options"
+              aria-label="Reset options"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-rose-300 bg-rose-50 text-rose-700 transition hover:bg-rose-100"
             >
               <RotateCcw size={13} />
-              Reset options
             </button>
           </div>
         </div>
-      )}
-
-      {focusMode && (
-        <button
-          type="button"
-          onClick={() => setFocusMode(false)}
-          className="absolute right-4 top-[72px] z-30 inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-200 bg-white/90 px-2.5 text-xs font-bold text-blue-700 shadow transition hover:bg-white"
-        >
-          <Maximize2 size={13} />
-          Show toolbar
-        </button>
       )}
 
       {/* ------------------------------------------------------------------ */}
@@ -1307,7 +1468,9 @@ export function TypingWorkspacePage() {
 
         <section
           style={{ flex: "1 1 0%" }}
-          className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${t.editor}`}
+          className={`flex min-h-0 min-w-0 flex-col overflow-hidden transition-shadow duration-150 ${t.editor} ${
+            flash ? "shadow-[inset_0_0_0_4px_rgba(248,113,113,0.75)]" : ""
+          }`}
         >
           <div
             className={`flex h-11 shrink-0 items-center justify-between gap-3 border-b px-5 ${t.border}`}
@@ -1343,17 +1506,27 @@ export function TypingWorkspacePage() {
             value={typedText}
             onChange={handleTypingChange}
             onKeyDown={(event) => {
-              if (event.key === "Backspace") setBackspaces((n) => n + 1);
+              if (event.key === "Backspace" || event.key === "Delete") {
+                if (backspaceBlocked) {
+                  event.preventDefault();
+                  showToast("Backspace is turned off.");
+                  return;
+                }
+                if (event.key === "Backspace") setBackspaces((n) => n + 1);
+              }
             }}
             onPaste={(event) => {
+              if (!clipboardBlocked) return;
               event.preventDefault();
               showToast("Paste is disabled per exam rules.");
             }}
-            onCopy={(event) => event.preventDefault()}
-            onCut={(event) => event.preventDefault()}
-            onDrop={(event) => event.preventDefault()}
-            onContextMenu={(event) => event.preventDefault()}
-            spellCheck={false}
+            onCopy={(event) => clipboardBlocked && event.preventDefault()}
+            onCut={(event) => clipboardBlocked && event.preventDefault()}
+            onDrop={(event) => clipboardBlocked && event.preventDefault()}
+            onContextMenu={(event) =>
+              clipboardBlocked && event.preventDefault()
+            }
+            spellCheck={spellCheckOn}
             autoComplete="off"
             autoCapitalize="off"
             autoCorrect="off"
@@ -1391,9 +1564,11 @@ export function TypingWorkspacePage() {
             style={{ width: `${progress}%` }}
           />
         </div>
-        <span className="hidden shrink-0 md:inline">
-          Copy, paste and right-click are disabled
-        </span>
+        {clipboardBlocked && (
+          <span className="hidden shrink-0 md:inline">
+            Copy, paste and right-click are disabled
+          </span>
+        )}
         <span className="hidden shrink-0 lg:inline">
           Ctrl + Enter to submit
         </span>

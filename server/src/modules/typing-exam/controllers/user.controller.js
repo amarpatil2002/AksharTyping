@@ -3423,9 +3423,9 @@ export async function getResultDetails(req, res) {
     WordResult.findOne({ attemptId: attempt._id })
       .select(`errors.${type}`)
       .lean(),
-    CharacterResult.findOne({ attemptId: attempt._id })
-      .select(`errors.${type}`)
-      .lean(),
+    // CharacterResult.findOne({ attemptId: attempt._id })
+    //   .select(`errors.${type}`)
+    //   .lean(),
   ]);
 
   let result;

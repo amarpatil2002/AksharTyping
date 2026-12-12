@@ -1,17 +1,13 @@
 import { Suspense } from "react";
 import { Outlet } from "react-router-dom";
 
+import { PageTransition } from "../routing/PageTransition";
 import { RouteLoading } from "../routing/RouteLoading";
 import { Navbar } from "./Navbar";
 
 /**
- * Single shell for every page that shows the navbar - guest-only pages are
- * NOT here, but open-to-all AND logged-in pages are. Because it is one layout
- * route, the Navbar stays mounted when you move between them (no remount,
- * no flicker, menus keep state).
- *
- * Suspense lives here, so a lazy page can never "forget" its wrapper and the
- * navbar remains visible while a page chunk loads.
+ * Single shell for every page that shows the navbar. The navbar stays mounted
+ * while pages change; only the page area fades between routes.
  */
 export function MainLayout() {
   return (
@@ -19,7 +15,9 @@ export function MainLayout() {
       <Navbar />
       <main className="min-w-0 flex-1">
         <Suspense fallback={<RouteLoading />}>
-          <Outlet />
+          <PageTransition>
+            <Outlet />
+          </PageTransition>
         </Suspense>
       </main>
     </div>

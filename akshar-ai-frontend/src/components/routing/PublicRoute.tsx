@@ -1,7 +1,7 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 
 import { useAuth } from "../../features/auth/context/useAuth";
-import { FullPageLoader } from "../ui/FullPageLoader";
+import { RouteLoading } from "./RouteLoading";
 import { getRedirectTarget } from "./SafeRedirect";
 
 /**
@@ -14,7 +14,7 @@ export function PublicRoute() {
   const location = useLocation();
 
   if (status === "loading") {
-    return <FullPageLoader />;
+    return <RouteLoading fullScreen />;
   }
 
   if (status === "authenticated") {

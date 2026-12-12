@@ -1,4 +1,5 @@
 import { Router } from "express";
+import asyncHandler from "../../../utils/asyncHandler.js";
 import { requireAdminSession } from "../../../middleware/requireAdminSession.js";
 import { validateRequest } from "../../../middleware/validateRequest.js";
 import * as controller from "../controllers/admin.controller.js";
@@ -17,8 +18,7 @@ import {
 } from "../validators/admin.validation.js";
 
 const router = Router();
-const handle = (controllerAction) => (req, res, next) =>
-  Promise.resolve(controllerAction(req, res, next)).catch(next);
+const handle = asyncHandler;
 
 // router.use(requireAdminSession);
 
@@ -77,8 +77,11 @@ router.post(
   handle(controller.createExamSpecification),
 );
 
-router.get("/examSpecifications", controller.getExamSpecifications);
-router.get("/examSpecifications/:examId", controller.getExamSpecification);
+router.get("/examSpecifications", handle(controller.getExamSpecifications));
+router.get(
+  "/examSpecifications/:examId",
+  handle(controller.getExamSpecification),
+);
 router.patch(
   "/examSpecifications/:examId",
   validateRequest(updateExamSpecificationSchema),

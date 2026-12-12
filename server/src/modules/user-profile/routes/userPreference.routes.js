@@ -1,4 +1,5 @@
 import { Router } from "express";
+import asyncHandler from "../../../utils/asyncHandler.js";
 
 import {
   getUserPreferences,
@@ -7,8 +8,8 @@ import {
   updateAppearancePreferences,
 } from "../controllers/userPreference.controller.js";
 
-import { verifyToken } from "../middleware/auth.js";
-import { validateRequest } from "../middleware/validateRequest.js";
+import { verifyToken } from "../../../middleware/verifyToken.js";
+import { validateRequest } from "../../../middleware/validateRequest.js";
 
 import {
   updateTypingPreferencesSchema,
@@ -17,6 +18,7 @@ import {
 } from "../validations/userPreference.validation.js";
 
 const router = Router();
+const handle = asyncHandler;
 
 const requireNormalUser = (req, res, next) => {
   if (req.user?.role !== "user") {
@@ -31,24 +33,24 @@ const requireNormalUser = (req, res, next) => {
 router.use(verifyToken);
 router.use(requireNormalUser);
 
-router.get("/preferences", getUserPreferences);
+router.get("/preferences", handle(getUserPreferences));
 
 router.patch(
   "/preferences/typing",
   validateRequest(updateTypingPreferencesSchema, "body"),
-  updateTypingPreferences,
+  handle(updateTypingPreferences),
 );
 
 router.patch(
   "/preferences/notifications",
   validateRequest(updateNotificationPreferencesSchema, "body"),
-  updateNotificationPreferences,
+  handle(updateNotificationPreferences),
 );
 
 router.patch(
   "/preferences/appearance",
   validateRequest(updateAppearancePreferencesSchema, "body"),
-  updateAppearancePreferences,
+  handle(updateAppearancePreferences),
 );
 
 export default router;

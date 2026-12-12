@@ -5,7 +5,9 @@ import cookieParser from "cookie-parser";
 
 //admin routes
 import adminAuthRoutes from "./modules/admin/admin-auth/adminAuth.routes.js";
+import adminUserRoutes from "./modules/admin/admin-users/user.routes.js";
 import adminTypingExamRoutes from "./modules/typing-exam/routes/admin.routes.js";
+import dashboardRoutes from "./modules/user-dahboard/dashboard.routes.js";
 
 //user routes
 import authRoutes from "./modules/auth/auth.routes.js";
@@ -68,13 +70,15 @@ app.use("/api/v1/typing/admin", sessionMiddleware);
 
 //admin routes
 app.use("/api/v1/admin/auth", adminAuthRoutes);
+app.use("/api/v1/admin/users", adminUserRoutes);
 app.use("/api/v1/admin/typing", adminTypingExamRoutes);
 
 //user routes
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/user", userProfileRoutes);
-// app.use("/api/v1/user/preferences", userPreferenceRoutes);
+// app.use("/api/v1/user", userPreferenceRoutes);
 app.use("/api/v1/typing", userTypingExamRoutes);
+app.use("/api/v1", dashboardRoutes);
 
 app.use(errorHandler);
 

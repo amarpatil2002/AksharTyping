@@ -17,7 +17,8 @@ import {
 
 import { ROUTES } from "../../../app/config/routes";
 import { getAccessToken, getApiErrorMessage } from "../../../shared/api/axios";
-import { ErrorState, LoadingState } from "../components/AsyncState";
+import { ErrorState } from "../components/AsyncState";
+import { TypingPortalLayout } from "../components/TypingPortalLayout";
 import { useAsyncData } from "../hooks/useAsyncData";
 import { typingExamApi } from "../services/typingExamApi";
 import type {
@@ -85,6 +86,7 @@ export function ExamDetailsPage() {
   const { data, loading, error, reload } = useAsyncData(
     () => typingExamApi.getExamStartData(examId),
     [examId],
+    { cacheKey: `exam-start:${examId}` },
   );
 
   // Ignore data left over from a previously opened exam.
@@ -161,20 +163,20 @@ export function ExamDetailsPage() {
 
   if (loading || (!details && !error)) {
     return (
-      <PageShell activeTab={activeTab} examId={examId}>
-        <LoadingState label="Loading exam details..." />
-      </PageShell>
+      <TypingPortalLayout activeTab={activeTab} examId={examId}>
+        <DetailsSkeleton />
+      </TypingPortalLayout>
     );
   }
 
   if (error || !details) {
     return (
-      <PageShell activeTab={activeTab} examId={examId}>
+      <TypingPortalLayout activeTab={activeTab} examId={examId}>
         <ErrorState
           message={error ?? "This exam could not be loaded."}
           onRetry={reload}
         />
-      </PageShell>
+      </TypingPortalLayout>
     );
   }
 
@@ -183,7 +185,7 @@ export function ExamDetailsPage() {
   const layouts = meta.keyboardLayouts?.map(cleanLabel).join(" / ") ?? "";
 
   return (
-    <PageShell
+    <TypingPortalLayout
       activeTab={activeTab}
       examId={examId}
       context={{
@@ -222,7 +224,7 @@ export function ExamDetailsPage() {
           onLogin={() => navigate(ROUTES.login)}
         />
       )}
-    </PageShell>
+    </TypingPortalLayout>
   );
 }
 
@@ -251,21 +253,9 @@ function SpecificationView({
 }) {
   const { quickFacts, typingRules, testStructure, scoring, qualification } =
     specification;
-  // Published records created before all array defaults were introduced can
-  // omit these fields. Normalize them once so the view can render those records.
-  const categoryLimits = qualification.categoryLimits ?? [];
-  const calculationSteps = scoring.calculationSteps ?? [];
-  const scoringNotes = scoring.notes ?? [];
-  const qualificationNotes = qualification.notes ?? [];
-  const speedRequirements = specification.speedRequirements ?? [];
-  const structureSections = testStructure.sections ?? [];
-  const skillTests = specification.skillTests ?? [];
-  const interfaceRules = specification.interfaceRules ?? [];
-  const instructions = specification.instructions ?? [];
-  const officialSources = specification.officialSources ?? [];
   const meta = exam.textMetadata;
   const mode = formatMode(qualification.mode);
-  const speed = getHeadlineSpeed(specification.speedRequirements);
+  const speed = getHeadlineSpeed(specification.speedRequirements ?? []);
   const marks = getMarksLine(specification);
   const publishedOn = formatDate(specification.publishedAt);
 
@@ -311,9 +301,6 @@ function SpecificationView({
       sub: `Total ${formatDuration(timing.durationWithCompensatorySeconds)}`,
     });
 
-  // Older published specifications may not include the optional scoring
-  // example object. Treat it as empty so the rest of the specification stays
-  // readable for those records.
   const example = scoring.example ?? {};
   const exampleParts = [
     example.correctWords != null && `${example.correctWords} correct words`,
@@ -329,7 +316,7 @@ function SpecificationView({
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="blue">{exam.authority}</Badge>
+            <Badge tone="indigo">{exam.authority}</Badge>
             <Badge tone="slate">
               {formatScope(exam.scope)}
               {exam.state ? ` • ${cleanLabel(exam.state)}` : ""}
@@ -355,7 +342,7 @@ function SpecificationView({
         <button
           type="button"
           onClick={onViewPassages}
-          className="w-full lg:w-auto px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-md shadow-blue-500/20 flex items-center justify-center gap-2 transition-all shrink-0"
+          className="w-full lg:w-auto px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-md shadow-indigo-500/20 flex items-center justify-center gap-2 transition-all shrink-0"
         >
           <span>View Exam Passages ({passageCount})</span>
           <ArrowRight className="w-4 h-4" />
@@ -395,7 +382,7 @@ function SpecificationView({
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     Scoring Formula
                   </span>
-                  <p className="font-mono text-sm font-bold text-blue-600 mt-1">
+                  <p className="font-mono text-sm font-bold text-indigo-700 mt-1">
                     {scoring.formula || "—"}
                   </p>
                   {scoring.formulaDescription && (
@@ -464,13 +451,13 @@ function SpecificationView({
               />
             </dl>
 
-            {categoryLimits.length > 0 && (
+            {(qualification.categoryLimits ?? []).length > 0 && (
               <div className="mt-4">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
                   Category Limits
                 </h4>
                 <ul className="space-y-1.5">
-                  {categoryLimits.map((limit) => (
+                  {(qualification.categoryLimits ?? []).map((limit) => (
                     <li
                       key={limit.category}
                       className="rounded-xl bg-slate-50 border border-slate-200/70 px-3 py-2 text-xs text-slate-600"
@@ -499,7 +486,7 @@ function SpecificationView({
               </div>
             )}
 
-            {(calculationSteps.length > 0 ||
+            {((scoring.calculationSteps ?? []).length > 0 ||
               example.explanation ||
               exampleParts.length > 0) && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4">
@@ -508,7 +495,7 @@ function SpecificationView({
                     Step-by-Step Evaluation
                   </h4>
                   <ol className="space-y-2 text-xs text-slate-700 list-decimal list-inside">
-                    {calculationSteps.map((step, i) => (
+                    {(scoring.calculationSteps ?? []).map((step, i) => (
                       <li key={`${i}-${step}`} className="leading-relaxed">
                         {step}
                       </li>
@@ -516,12 +503,12 @@ function SpecificationView({
                   </ol>
                 </div>
                 {(example.explanation || exampleParts.length > 0) && (
-                  <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-100 space-y-1.5 self-start">
+                  <div className="p-4 rounded-xl bg-indigo-50/50 border border-indigo-100 space-y-1.5 self-start">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-blue-900">
+                      <span className="text-xs font-bold text-indigo-900">
                         Worked Example
                       </span>
-                      <span className="text-[11px] font-mono text-blue-600 bg-white px-2 py-0.5 rounded border border-blue-100">
+                      <span className="text-[11px] font-mono text-indigo-600 bg-white px-2 py-0.5 rounded border border-indigo-100">
                         Sample Audit
                       </span>
                     </div>
@@ -533,17 +520,19 @@ function SpecificationView({
               </div>
             )}
 
-            <NoteList items={[...scoringNotes, ...qualificationNotes]} />
+            <NoteList
+              items={[...(scoring.notes ?? []), ...(qualification.notes ?? [])]}
+            />
           </Panel>
 
           {/* Speed requirements */}
-          {speedRequirements.length > 0 && (
+          {(specification.speedRequirements ?? []).length > 0 && (
             <Panel
               title="Speed Requirements"
               icon={<span className="font-mono text-sm">⚡</span>}
             >
               <ul className="space-y-2">
-                {speedRequirements.map((item, index) => (
+                {(specification.speedRequirements ?? []).map((item, index) => (
                   <li
                     key={`${item.post}-${item.language}-${index}`}
                     className="rounded-xl bg-slate-50 border border-slate-200/70 p-3.5"
@@ -564,7 +553,7 @@ function SpecificationView({
                           : "Pass speed"}
                       </Badge>
                       {item.testType && (
-                        <Badge tone="blue">{item.testType}</Badge>
+                        <Badge tone="indigo">{item.testType}</Badge>
                       )}
                       {item.language && (
                         <Badge tone="slate">
@@ -597,7 +586,8 @@ function SpecificationView({
           )}
 
           {/* Test structure */}
-          {(testStructure.description || structureSections.length > 0) && (
+          {(testStructure.description ||
+            (testStructure.sections ?? []).length > 0) && (
             <Panel title="Test Structure" icon={<Layers className="w-4 h-4" />}>
               {testStructure.description && (
                 <p className="mb-3 text-xs text-slate-600">
@@ -605,7 +595,7 @@ function SpecificationView({
                 </p>
               )}
               <ul className="space-y-2">
-                {[...structureSections]
+                {[...(testStructure.sections ?? [])]
                   .sort((a, b) => a.sequence - b.sequence)
                   .map((section) => (
                     <li
@@ -613,13 +603,13 @@ function SpecificationView({
                       className="rounded-xl bg-slate-50 border border-slate-200/70 p-3"
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="flex h-5 w-5 items-center justify-center rounded-md bg-blue-600 text-[10px] font-black text-white">
+                        <span className="flex h-5 w-5 items-center justify-center rounded-md bg-indigo-600 text-[10px] font-black text-white">
                           {section.sequence}
                         </span>
                         <span className="text-xs font-extrabold text-slate-900">
                           {section.name}
                         </span>
-                        <Badge tone="blue">{section.type}</Badge>
+                        <Badge tone="indigo">{section.type}</Badge>
                         {section.durationSeconds != null && (
                           <Badge tone="slate">
                             {formatDuration(section.durationSeconds)}
@@ -646,13 +636,13 @@ function SpecificationView({
           <ErrorCountingPanel specification={specification} />
 
           {/* Additional skill tests */}
-          {skillTests.length > 0 && (
+          {(specification.skillTests ?? []).length > 0 && (
             <Panel
               title="Additional Skill Tests"
               icon={<Wrench className="w-4 h-4" />}
             >
               <ul className="space-y-2">
-                {skillTests.map((test) => (
+                {(specification.skillTests ?? []).map((test) => (
                   <li
                     key={test.name}
                     className="rounded-xl bg-slate-50 border border-slate-200/70 p-3 text-xs"
@@ -661,7 +651,7 @@ function SpecificationView({
                       <span className="font-extrabold text-slate-900">
                         {test.name}
                       </span>
-                      {test.type && <Badge tone="blue">{test.type}</Badge>}
+                      {test.type && <Badge tone="indigo">{test.type}</Badge>}
                       {test.durationSeconds != null && (
                         <Badge tone="slate">
                           {formatDuration(test.durationSeconds)}
@@ -684,13 +674,13 @@ function SpecificationView({
         {/* ---------- Right column ---------- */}
         <div className="space-y-6">
           {/* Interface rules */}
-          {interfaceRules.length > 0 && (
+          {(specification.interfaceRules ?? []).length > 0 && (
             <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
               <h3 className="text-base font-extrabold text-slate-900 border-b border-slate-100 pb-3">
                 Exam Terminal Constraints
               </h3>
               <div className="space-y-3">
-                {interfaceRules.map((rule) => {
+                {(specification.interfaceRules ?? []).map((rule) => {
                   const status =
                     RULE_STATUS[rule.status] ?? RULE_STATUS.OPTIONAL;
                   const allowed =
@@ -774,31 +764,32 @@ function SpecificationView({
           </div>
 
           {/* Instructions + official sources */}
-          {(instructions.length > 0 || officialSources.length > 0) && (
+          {((specification.instructions ?? []).length > 0 ||
+            (specification.officialSources ?? []).length > 0) && (
             <div className="bg-slate-900 text-white rounded-2xl p-6 shadow-sm space-y-3">
-              <h3 className="text-sm font-extrabold uppercase tracking-wider text-blue-300 flex items-center gap-2">
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-indigo-300 flex items-center gap-2">
                 <ListChecks className="w-4 h-4" />
                 Official Exam Instructions
               </h3>
-              {instructions.length > 0 && (
+              {(specification.instructions ?? []).length > 0 && (
                 <ul className="space-y-2.5 text-xs text-slate-300 leading-relaxed">
-                  {instructions.map((text, index) => (
+                  {(specification.instructions ?? []).map((text, index) => (
                     <li
                       key={`${index}-${text}`}
                       className="flex items-start gap-2"
                     >
-                      <span className="text-blue-400 font-bold">›</span>
+                      <span className="text-indigo-400 font-bold">›</span>
                       <span>{text}</span>
                     </li>
                   ))}
                 </ul>
               )}
-              {officialSources.length > 0 && (
+              {(specification.officialSources ?? []).length > 0 && (
                 <div className="pt-3 border-t border-slate-800 space-y-2">
                   <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     <ScrollText className="w-3 h-3" /> Official Sources
                   </span>
-                  {officialSources.map((source) => {
+                  {(specification.officialSources ?? []).map((source) => {
                     const published = formatDate(source.publishedAt);
                     return (
                       <div key={source.url} className="text-xs">
@@ -806,7 +797,7 @@ function SpecificationView({
                           href={source.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="font-bold text-blue-300 hover:text-white inline-flex items-center gap-1.5"
+                          className="font-bold text-indigo-300 hover:text-white inline-flex items-center gap-1.5"
                         >
                           ↗ {source.title}
                           <ExternalLink className="w-3 h-3" />
@@ -843,23 +834,20 @@ function ErrorCountingPanel({
   specification: ExamSpecification;
 }) {
   const { errorCounting, typingRules } = specification;
-  const fullMistakes = errorCounting.fullMistakes ?? [];
-  const halfMistakes = errorCounting.halfMistakes ?? [];
-  const notes = errorCounting.notes ?? [];
   const hasContent =
     !!errorCounting.method ||
     !!errorCounting.formula ||
     !!errorCounting.formulaDescription ||
-    fullMistakes.length > 0 ||
-    halfMistakes.length > 0 ||
-    notes.length > 0;
+    (errorCounting.fullMistakes ?? []).length > 0 ||
+    (errorCounting.halfMistakes ?? []).length > 0 ||
+    (errorCounting.notes ?? []).length > 0;
 
   if (!hasContent) return null;
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
       <h3 className="text-base font-extrabold text-slate-900 border-b border-slate-100 pb-3 flex items-center gap-2">
-        <ClipboardList className="w-4 h-4 text-blue-600" />
+        <ClipboardList className="w-4 h-4 text-indigo-600" />
         Error Counting & Keystroke Tokenization Rules
       </h3>
 
@@ -875,8 +863,8 @@ function ErrorCountingPanel({
             Full Mistakes
           </span>
           <ul className="mt-2 space-y-1 text-xs text-rose-900">
-            {(fullMistakes.length
-              ? fullMistakes
+            {((errorCounting.fullMistakes ?? []).length
+              ? (errorCounting.fullMistakes ?? [])
               : ["Wrong word earns 0 marks"]
             ).map((m, i) => (
               <li key={`${i}-${m}`}>• {m}</li>
@@ -888,7 +876,10 @@ function ErrorCountingPanel({
             Half Mistakes / Minor Errors
           </span>
           <ul className="mt-2 space-y-1 text-xs text-amber-900">
-            {(halfMistakes.length ? halfMistakes : ["None"]).map((m, i) => (
+            {((errorCounting.halfMistakes ?? []).length
+              ? (errorCounting.halfMistakes ?? [])
+              : ["None"]
+            ).map((m, i) => (
               <li key={`${i}-${m}`}>• {m}</li>
             ))}
           </ul>
@@ -921,7 +912,7 @@ function ErrorCountingPanel({
         </div>
       </div>
 
-      <NoteList items={notes} />
+      <NoteList items={errorCounting.notes ?? []} />
     </div>
   );
 }
@@ -1029,7 +1020,7 @@ function PassagesView({
           <select
             value={accessFilter}
             onChange={(e) => onAccessFilter(e.target.value as AccessFilter)}
-            className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
             <option value="ALL">Access: All Passages</option>
             <option value="FREE">Free Guest Access Only</option>
@@ -1040,7 +1031,7 @@ function PassagesView({
             onChange={(e) =>
               onDifficultyFilter(e.target.value as DifficultyFilter)
             }
-            className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
             <option value="ALL">Difficulty: All</option>
             <option value="EASY">EASY</option>
@@ -1113,7 +1104,7 @@ function PassageCard({
       className={`relative rounded-2xl border p-5 shadow-sm transition-all flex flex-col justify-between gap-4 overflow-hidden ${
         locked
           ? "border-slate-200/90 bg-slate-50/60"
-          : "bg-white border-slate-200 hover:border-blue-400"
+          : "bg-white border-slate-200 hover:border-indigo-400"
       }`}
     >
       <div className="space-y-3">
@@ -1195,7 +1186,7 @@ function PassageCard({
           className={`w-full py-2.5 px-4 rounded-xl text-white text-xs font-extrabold shadow-sm transition-all flex items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-60 ${
             locked
               ? "bg-slate-900 hover:bg-slate-800"
-              : "bg-blue-600 hover:bg-blue-700"
+              : "bg-indigo-600 hover:bg-indigo-700"
           }`}
         >
           {locked ? (
@@ -1224,7 +1215,7 @@ function PassageCard({
 // ======================================================
 
 const BADGE_TONES = {
-  blue: "bg-blue-50 text-blue-700 border-blue-200",
+  indigo: "bg-indigo-50 text-indigo-700 border-indigo-200",
   slate: "bg-slate-100 text-slate-700 border-transparent",
   emerald: "bg-emerald-50 text-emerald-700 border-emerald-200",
   amber: "bg-amber-50 text-amber-800 border-amber-200",
@@ -1273,7 +1264,7 @@ function Panel({
     <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
       <div className="flex items-center justify-between border-b border-slate-100 pb-3">
         <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-          <span className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+          <span className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
             {icon}
           </span>
           {title}
@@ -1321,7 +1312,7 @@ function MetaRow({
       <span className="text-slate-500 shrink-0">{label}</span>
       <span
         className={`text-right ${mono ? "font-mono" : ""} ${
-          accent ? "font-bold text-blue-700" : "font-semibold"
+          accent ? "font-bold text-indigo-700" : "font-semibold"
         }`}
       >
         {value}
@@ -1341,69 +1332,36 @@ function NoteList({ items }: { items: string[] }) {
   );
 }
 
-// ======================================================
-// PAGE SHELL — no header (the app navbar is already above)
-// Keeps only the HTML design's dark exam banner and step tabs.
-// ======================================================
-
-function PageShell({
-  activeTab,
-  examId,
-  context,
-  children,
-}: {
-  activeTab: "specs" | "passages";
-  examId: string;
-  context?: {
-    authority: string;
-    name: string;
-    code: string;
-    language: string;
-    layout: string;
-  } | null;
-  children: ReactNode;
-}) {
-  const navigate = useNavigate();
-  const isAuthenticated = Boolean(getAccessToken());
-
+// Loading placeholder in the same style as the exam list page:
+// dark gradient hero + white rounded cards, so nothing jumps when data arrives.
+function DetailsSkeleton() {
   return (
-    <div className="min-h-full flex flex-col antialiased bg-slate-50 text-slate-900 selection:bg-blue-100 selection:text-blue-900">
-      {context && (
-        <div className="bg-slate-900 text-white border-b border-slate-800">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-blue-500/20 text-blue-300 border border-blue-400/30">
-                {context.authority}
-              </span>
-              <span className="text-sm font-bold text-white truncate max-w-md">
-                {context.name}
-              </span>
-              <span className="hidden lg:inline-block font-mono text-[11px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded">
-                {context.code}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 text-xs">
-              <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 capitalize">
-                {context.language}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-slate-800 text-emerald-300 font-mono">
-                {context.layout}
-              </span>
-              <button
-                type="button"
-                onClick={() => navigate(ROUTES.typingExams)}
-                className="ml-2 text-blue-300 hover:text-white font-semibold underline underline-offset-2"
-              >
-                Switch Exam
-              </button>
-            </div>
-          </div>
+    <div
+      className="space-y-5"
+      aria-busy="true"
+      aria-label="Loading exam details"
+    >
+      <div className="rounded-2xl border border-slate-800 bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 p-6 sm:p-8">
+        <div className="max-w-3xl animate-pulse space-y-3">
+          <div className="h-6 w-48 rounded-full bg-white/10" />
+          <div className="h-7 w-3/4 rounded bg-white/10" />
+          <div className="h-4 w-full rounded bg-white/10" />
         </div>
-      )}
+      </div>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
-        {children}
-      </main>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div
+            key={i}
+            className="h-20 animate-pulse rounded-2xl border border-slate-200 bg-white"
+          />
+        ))}
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-3">
+        <div className="h-72 animate-pulse rounded-2xl border border-slate-200 bg-white lg:col-span-2" />
+        <div className="h-72 animate-pulse rounded-2xl border border-slate-200 bg-white" />
+      </div>
     </div>
   );
 }

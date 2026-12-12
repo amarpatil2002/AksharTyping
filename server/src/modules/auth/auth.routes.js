@@ -1,4 +1,5 @@
 import { Router } from "express";
+import asyncHandler from "../../utils/asyncHandler.js";
 
 import {
   requestOtp,
@@ -26,41 +27,42 @@ import { verifyToken } from "../../middleware/verifyToken.js";
 import { authLimiter } from "../../middleware/rateLimiters.js";
 
 const router = Router();
+const handle = asyncHandler;
 
 // OTP registration and login
 router.post(
   "/request-otp",
   authLimiter,
   validateRequest(requestOtpSchema),
-  requestOtp,
+  handle(requestOtp),
 );
 
 router.post(
   "/verify-otp",
   authLimiter,
   validateRequest(verifyOtpSchema),
-  verifyOtp,
+  handle(verifyOtp),
 );
 
 router.post(
   "/register",
   authLimiter,
   validateRequest(registerSchema),
-  register,
+  handle(register),
 );
 
-router.post("/login", authLimiter, validateRequest(loginSchema), login);
+router.post("/login", authLimiter, validateRequest(loginSchema), handle(login));
 
-router.post("/refresh", authLimiter, refreshToken);
+router.post("/refresh", authLimiter, handle(refreshToken));
 
 // Logout
-router.post("/logout", logout);
+router.post("/logout", handle(logout));
 
 router.post(
   "/reset-password",
   authLimiter,
   validateRequest(resetPasswordSchema),
-  resetPassword,
+  handle(resetPassword),
 );
 
 // Change password for an authenticated user
@@ -69,11 +71,11 @@ router.post(
   verifyToken,
   authLimiter,
   validateRequest(changePasswordSchema),
-  changePassword,
+  handle(changePassword),
 );
 
 //test route to check if the user is authenticated
-router.get("/me", verifyToken, getCurrentUser);
+router.get("/me", verifyToken, handle(getCurrentUser));
 
 // Google OAuth routes can be added here later.
 
