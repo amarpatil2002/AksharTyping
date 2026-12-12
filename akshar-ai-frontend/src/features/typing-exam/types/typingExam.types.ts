@@ -6,24 +6,42 @@ export interface TextMetadata {
   language: string;
   script: string;
   inputMethod: string;
+  // Layouts the exam allows, e.g. ["QWERTY"] or ["KRUTI_DEV", "DEVLYS"].
+  keyboardLayouts: string[];
   unicodeNormalization?: string;
   font: string | null;
 }
 
-// Full exam document: GET /typing/exams and GET /typing/exams/:examId
+// How keystrokes are counted for this exam (returned by the exam list / exam details APIs).
+export interface KeystrokeRules {
+  unit: "CODE_POINT" | "GRAPHEME" | (string & {});
+  countSpaces: boolean;
+  countEnter: boolean;
+  countDigits: boolean;
+  countPunctuation: boolean;
+  ignoreZeroWidth: boolean;
+  keystrokesPerWord: number;
+  // Only present when the exam sets them.
+  countShift?: boolean;
+  keyCosts?: Array<{ layout: string; sequence: string; presses: number }>;
+}
+
+// Full exam document: GET /typing/exams and GET /typing/exams/exam-details/:examId
 export interface TypingExam {
   _id: string;
   name: string;
   code: string;
   authority: string;
   post: string;
-  language: string;
+  // Not returned by the exam APIs; use textMetadata.language.
+  language?: string;
   examType: "WORD" | "CHARACTER" | "HYBRID" | string;
   durationSeconds: number;
   status: string;
   scope?: "CENTRAL" | "STATE" | string;
   state?: string;
   textMetadata?: TextMetadata;
+  keystrokeRules?: KeystrokeRules;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -254,7 +272,12 @@ export interface TypingPassage {
   status?: string;
   createdAt?: string;
   updatedAt?: string;
+  // Older passages were stored without these counts.
   wordCount?: number;
+  characterCount?: number;
+  keystrokeCount?: number;
+  difficulty?: "EASY" | "MEDIUM" | "HARD";
+  estimatedDuration?: number; // seconds
 }
 
 // ======================================================
@@ -519,24 +542,28 @@ export interface TypingResult {
 }
 
 export interface PerformanceTimelineEntry {
-  elapsedSeconds: number;
+  elapsedMs: number;
   typedText: string;
 }
 
-// One browser input event. The server replays them to verify the typed text.
 export interface TypingInputEvent {
-  sequence: number;
+  sequence: number; // starts at 1
   elapsedMs: number;
-  inputType: string;
+  inputType:
+    | "insertText"
+    | "deleteContentBackward"
+    | "deleteContentForward"
+    | (string & {});
   start: number;
   end: number;
   insertedText: string;
   deletedText: string;
   selectionStartAfter: number;
   selectionEndAfter: number;
-  inputSource?: string;
+  inputSource?: "keyboard" | (string & {});
 }
 
+// POST /typing/attempts/:attemptId/submit
 export interface SubmitAttemptPayload {
   submissionId: string;
   typedText: string;

@@ -77,48 +77,9 @@ export function buildCalculationUser({
  * =========================================================
  */
 
-export async function listActiveExams(_req, res) {
-  const exams = await TypingExam.find({
-    status: "ACTIVE",
-  })
-    .select("-__v")
-    .sort({ name: 1 });
+const EXAM_ALL_FIELDS = "-__v";
 
-  return ok(res, exams);
-}
-
-export async function getExamDetails(req, res) {
-  const { examId } = req.params;
-
-  if (!OBJECT_ID_RE.test(examId)) {
-    return res.status(400).json({
-      success: false,
-      message: "Invalid exam ID.",
-    });
-  }
-
-  const exam = await TypingExam.findOne({
-    _id: examId,
-    status: "ACTIVE",
-  })
-    .select("-__v")
-    .lean();
-
-  if (!exam) {
-    return res.status(404).json({
-      success: false,
-      message: "Exam not found.",
-    });
-  }
-
-  return ok(res, exam);
-}
-
-// Exam fields the UI needs (the _id is included by default).
-const EXAM_FIELDS =
-  "name code authority post language examType durationSeconds state scope textMetadata";
-
-// List cards: summary only.
+// List cards: summary specification only (add ?full=true for the whole spec).
 const LIST_FIELDS = [
   "-_id",
   "examId",
@@ -133,27 +94,58 @@ const LIST_FIELDS = [
   "specVersion",
 ].join(" ");
 
-// Detail page: everything for display, minus internal fields.
+// Full specification minus internal/admin fields.
 const DETAIL_HIDDEN_FIELDS =
   "-_id -__v -status -createdBy -updatedBy -createdAt -updatedAt";
 
 const populateExam = {
   path: "examId",
-  select: EXAM_FIELDS,
+  select: EXAM_ALL_FIELDS,
   match: { status: "ACTIVE" },
 };
 
 const setCacheHeaders = (res) =>
   res.set("Cache-Control", "public, max-age=300, stale-while-revalidate=600");
 
-// Split the populated exam from the specification: { exam, specification }.
 const shapeResponse = ({ examId: exam, ...specification }) => ({
   exam,
   specification: { ...specification, examId: exam._id },
 });
 
-// GET /exam-specifications
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/* GET /exams */
+export async function listActiveExams(_req, res) {
+  const exams = await TypingExam.find({ status: "ACTIVE" })
+    .select(EXAM_ALL_FIELDS)
+    .sort({ name: 1 })
+    .lean();
+
+  return ok(res, exams);
+}
+
+/* GET /exams/:examId */
+export async function getExamDetails(req, res) {
+  const { examId } = req.params;
+
+  if (!OBJECT_ID_RE.test(examId)) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Invalid exam ID." });
+  }
+
+  const exam = await TypingExam.findOne({ _id: examId, status: "ACTIVE" })
+    .select(EXAM_ALL_FIELDS)
+    .lean();
+
+  if (!exam) {
+    return res.status(404).json({ success: false, message: "Exam not found." });
+  }
+
+  return ok(res, exam);
+}
+
+/* GET /exams/exam-specifications */
 export async function getExamSpecifications(req, res, next) {
   try {
     const {
@@ -164,12 +156,13 @@ export async function getExamSpecifications(req, res, next) {
       typingSpeed,
       search,
       scope,
+      full,
       page = 1,
       limit = 10,
     } = req.query;
 
-    // Build filters for Exam collection
-    const examFilter = {};
+    // Filters on the Exam collection (only fields that exist on TypingExam).
+    const examFilter = { status: "ACTIVE" };
 
     if (language) {
       examFilter["textMetadata.language"] = String(language).toLowerCase();
@@ -179,51 +172,46 @@ export async function getExamSpecifications(req, res, next) {
     if (state) examFilter.state = state;
     if (scope) examFilter.scope = scope;
 
+    if (search?.trim()) {
+      const pattern = { $regex: escapeRegex(search.trim()), $options: "i" };
+      // TypingExam has no title/description; search the fields it does have.
+      examFilter.$or = [
+        { name: pattern },
+        { code: pattern },
+        { post: pattern },
+        { authority: pattern },
+      ];
+    }
+
+    const specFilter = { status: "PUBLISHED" };
+
+    // Typing speed lives on the specification, not on the exam.
     if (typingSpeed) {
       const speed = Number(typingSpeed);
 
       if (!Number.isFinite(speed) || speed <= 0) {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid typing speed.",
-        });
+        return res
+          .status(400)
+          .json({ success: false, message: "Invalid typing speed." });
       }
 
-      examFilter.typingSpeed = speed;
+      specFilter["speedRequirements.speed.value"] = speed;
     }
 
-    if (search?.trim()) {
-      const escapedSearch = search
-        .trim()
-        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-      examFilter.$or = [
-        { title: { $regex: escapedSearch, $options: "i" } },
-        { description: { $regex: escapedSearch, $options: "i" } },
-      ];
-    }
-
-    // Find matching exams
     const matchingExams = await TypingExam.find(examFilter)
       .select("_id")
       .lean();
+    specFilter.examId = { $in: matchingExams.map((exam) => exam._id) };
 
-    const examIds = matchingExams.map((exam) => exam._id);
-
-    // Paginate specifications
     const result = await paginate(ExamSpecification, {
-      filter: {
-        status: "PUBLISHED",
-        examId: { $in: examIds },
-      },
+      filter: specFilter,
       page,
       limit,
       sort: { createdAt: -1, _id: -1 },
-      select: LIST_FIELDS,
+      select: full === "true" ? DETAIL_HIDDEN_FIELDS : LIST_FIELDS,
       populate: populateExam,
     });
 
-    // Shape response
     const data = result.data.filter((spec) => spec.examId).map(shapeResponse);
 
     setCacheHeaders(res);
@@ -238,19 +226,15 @@ export async function getExamSpecifications(req, res, next) {
   }
 }
 
-// Exam fields the workspace and spec page need.
-const EXAM_PUBLIC_FIELDS =
-  "name code authority scope state post examType textMetadata durationSeconds";
-
+/* GET /exams/exam-specifications/:examId */
 export async function getExamSpecification(req, res, next) {
   try {
     const { examId } = req.params;
 
     if (!OBJECT_ID_RE.test(examId)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid exam ID.",
-      });
+      return res
+        .status(400)
+        .json({ success: false, message: "Invalid exam ID." });
     }
 
     const specification = await ExamSpecification.findOne({
@@ -258,14 +242,9 @@ export async function getExamSpecification(req, res, next) {
       status: "PUBLISHED",
     })
       .select(DETAIL_HIDDEN_FIELDS)
-      .populate({
-        path: "examId",
-        select: EXAM_PUBLIC_FIELDS,
-        match: { status: "ACTIVE" }, // draft/inactive exams stay hidden
-      })
+      .populate(populateExam)
       .lean();
 
-    // Spec missing, or its exam is not ACTIVE (populate returns null).
     if (!specification || !specification.examId) {
       return res.status(404).json({
         success: false,
@@ -284,10 +263,9 @@ export async function getExamSpecification(req, res, next) {
       success: true,
       message: "Exam specification retrieved successfully.",
       data: {
-        exam, // who/what the exam is
-        specification: spec, // rules, scoring, qualification, instructions
+        exam,
+        specification: spec,
         timing: {
-          // ready-to-use numbers, all in seconds
           durationSeconds: baseSeconds,
           compensatoryTimeSeconds: extraSeconds,
           durationWithCompensatorySeconds: baseSeconds + extraSeconds,
@@ -300,23 +278,32 @@ export async function getExamSpecification(req, res, next) {
 }
 
 /**
- * =========================================================
- * ACTIVE PASSAGES
- * =========================================================
+ * GET /passages
+ * Returns every stored passage field (text, wordCount, characterCount,
+ * keystrokeCount, difficulty, estimatedDuration, guestAccess, source, ...).
+ * Visibility: SYSTEM passages for everyone, USER passages only for their owner,
+ * so one user can never list another user's private passages.
  */
-
 export async function listActivePassages(req, res) {
+  const ownerId = req.user ? userId(req) : null;
+
   const query = {
     status: "ACTIVE",
+    $or: [
+      { source: "SYSTEM" },
+      { source: { $exists: false } },
+      ...(ownerId ? [{ ownerId }] : []),
+    ],
   };
 
-  if (req.validatedQuery.examId) {
+  if (req.validatedQuery?.examId) {
     query.examId = req.validatedQuery.examId;
   }
 
   const passages = await TypingPassage.find(query)
     .select("-__v")
-    .sort({ createdAt: -1 });
+    .sort({ createdAt: -1 })
+    .lean();
 
   return ok(res, passages);
 }

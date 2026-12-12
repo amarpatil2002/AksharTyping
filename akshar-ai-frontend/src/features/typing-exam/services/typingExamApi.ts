@@ -55,6 +55,14 @@ export const typingExamApi = {
     );
   },
 
+  // One active exam document (exam details page).
+  async getExamDetails(examId: string): Promise<TypingExam> {
+    const response = await api.get<ApiResponse<TypingExam>>(
+      `${EXAMS_PATH}/exam-details/${encodeURIComponent(examId)}`,
+    );
+    return unwrapOne(response.data);
+  },
+
   // Every exam with its summary specification, in ONE request (exam list page).
   async getExamSpecificationList(): Promise<ExamWithSpecification[]> {
     const response = await api.get<ApiResponse<ExamWithSpecification[]>>(
