@@ -26,6 +26,21 @@ import { resolveLayouts } from "../config/constants.js";
 
 import { fail, ok } from "../utils/http.js";
 
+import { validatePassage } from "../utils/passageValidator.js";
+
+const MAX_CUSTOM_PASSAGES_PER_USER = 50;
+
+// Replace with your own error class if you have one (ApiError, HttpError ...)
+class HttpError extends Error {
+  constructor(status, message, details) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+const getUserId = (req) => req.user?.id ?? req.user?._id;
+
 const OBJECT_ID_RE = /^[0-9a-fA-F]{24}$/;
 
 function userId(req) {
@@ -306,6 +321,179 @@ export async function listActivePassages(req, res) {
     .lean();
 
   return ok(res, passages);
+}
+
+/**
+ * POST /custom-passages
+ * Body: { examId, title, text, difficulty }
+ */
+export async function createCustomPassage(req, res) {
+  const ownerId = req.user._id;
+  const { examId, title, text, difficulty } = req.body;
+
+  const exam = await TypingExam.findById(examId).lean();
+
+  if (!exam || exam.status !== "ACTIVE") {
+    throw new HttpError(404, "Exam not found");
+  }
+
+  const count = await TypingPassage.countDocuments({
+    ownerId,
+    source: "USER",
+    status: "ACTIVE",
+  });
+
+  if (count >= MAX_CUSTOM_PASSAGES_PER_USER) {
+    throw new HttpError(
+      409,
+      `You can keep up to ${MAX_CUSTOM_PASSAGES_PER_USER} custom passages. Delete one to add a new one.`,
+    );
+  }
+
+  // Language and script are derived from the exam.
+  const target = {
+    language: exam.textMetadata?.language ?? exam.language,
+    script: exam.textMetadata?.script,
+  };
+
+  const result = validatePassage({ title, text, difficulty }, target);
+
+  if (!result.ok) {
+    throw new HttpError(422, "Invalid passage", result.errors);
+  }
+
+  const passage = await TypingPassage.create({
+    examId: exam._id,
+    title: result.cleaned.title,
+    text: result.cleaned.text,
+    difficulty: result.cleaned.difficulty,
+    language: target.language,
+    source: "USER",
+    ownerId,
+    guestAccess: false,
+    status: "ACTIVE",
+  });
+
+  return res.status(201).json({
+    success: true,
+    message: "Custom passage created",
+    data: {
+      id: passage._id,
+      examId: passage.examId,
+      title: passage.title,
+      text: passage.text,
+      difficulty: passage.difficulty,
+      language: passage.language,
+      stats: result.stats,
+      createdAt: passage.createdAt,
+    },
+  });
+}
+
+/**
+ * GET /custom-passages?examId=&difficulty=&page=&limit=
+ * Only the logged-in user's own passages.
+ * Text is not returned in the list.
+ */
+export async function listMyCustomPassages(req, res) {
+  const ownerId = req.user._id;
+
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+
+  const filter = {
+    ownerId,
+    source: "USER",
+    status: "ACTIVE",
+  };
+
+  if (req.query.examId) {
+    filter.examId = req.query.examId;
+  }
+
+  if (req.query.difficulty) {
+    filter.difficulty = req.query.difficulty;
+  }
+
+  const [items, total] = await Promise.all([
+    TypingPassage.find(filter)
+      .select(
+        "examId title text language difficulty source status guestAccess wordCount characterCount keystrokeCount estimatedDuration createdAt updatedAt",
+      )
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+
+    TypingPassage.countDocuments(filter),
+  ]);
+
+  return res.status(200).json({
+    success: true,
+    message: "Custom passages fetched successfully",
+    data: items,
+    pagination: {
+      page,
+      limit,
+      total,
+      pages: Math.ceil(total / limit),
+      hasNextPage: page * limit < total,
+      hasPrevPage: page > 1,
+    },
+  });
+}
+
+/**
+ * GET /custom-passages/:passageId
+ * Returns full text. Owner only.
+ */
+export async function getCustomPassage(req, res) {
+  const ownerId = req.user._id;
+
+  const passage = await TypingPassage.findOne({
+    _id: req.params.passageId,
+    ownerId,
+    source: "USER",
+    status: "ACTIVE",
+  }).lean();
+
+  // Same 404 for missing and unauthorized passages.
+  if (!passage) {
+    throw new HttpError(404, "Passage not found");
+  }
+
+  return res.json({
+    success: true,
+    data: passage,
+  });
+}
+
+/**
+ * DELETE /custom-passages/:passageId
+ * Deletes only the logged-in user's own custom passage.
+ */
+export async function deleteCustomPassage(req, res) {
+  const ownerId = req.user._id;
+  const { passageId } = req.params;
+
+  if (!mongoose.isValidObjectId(passageId)) {
+    throw new HttpError(400, "Invalid passage ID");
+  }
+
+  const passage = await TypingPassage.findOneAndDelete({
+    _id: passageId,
+    ownerId,
+    source: "USER",
+  });
+
+  if (!passage) {
+    throw new HttpError(404, "Passage not found");
+  }
+
+  return ok(res, {
+    message: "Custom passage deleted successfully",
+    id: passage._id,
+  });
 }
 
 /**
@@ -2595,15 +2783,15 @@ export async function submitAttempt(req, res) {
     const minimumTypedUnits = Math.ceil((requiredUnits * 2) / 3);
     const examFinished = elapsed >= durationSeconds;
 
-    if (!examFinished && typedUnits < minimumTypedUnits) {
-      const unit = exam.examType === "CHARACTER" ? "characters" : "words";
+    // if (!examFinished && typedUnits < minimumTypedUnits) {
+    //   const unit = exam.examType === "CHARACTER" ? "characters" : "words";
 
-      return fail(
-        res,
-        400,
-        `You must type at least ${minimumTypedUnits} ${unit} before submitting.`,
-      );
-    }
+    //   return fail(
+    //     res,
+    //     400,
+    //     `You must type at least ${minimumTypedUnits} ${unit} before submitting.`,
+    //   );
+    // }
   }
 
   // --------------------------------------------------

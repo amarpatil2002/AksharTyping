@@ -1,3 +1,6 @@
+import mongoose from "mongoose";
+import fs from "node:fs/promises";
+
 import UserProfile from "../../../models/UserProfile.js";
 import User from "../../../models/User.js";
 
@@ -104,8 +107,8 @@ export const getPersonalProfile = async (req, res) => {
   }
 };
 
-// PATCH: Update account information (User model)
-// Only name is accepted here. Avatar has its own API.
+// PATCH: Update account information
+// Only name is editable. Email is never changed.
 export const updateUserAccount = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
@@ -145,9 +148,7 @@ export const updateUserAccount = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Account information updated successfully.",
-      data: {
-        user,
-      },
+      data: { user },
     });
   } catch (error) {
     if (error.name === "ValidationError" || error.name === "CastError") {
@@ -161,8 +162,7 @@ export const updateUserAccount = async (req, res) => {
   }
 };
 
-// PATCH: Update personal information (UserProfile model)
-// Only personal profile fields are accepted here.
+// PATCH: Update personal information
 export const updatePersonalProfile = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
@@ -271,6 +271,8 @@ export const getCandidateProfile = async (req, res) => {
 };
 
 // PATCH: Update candidate profile
+// categoryGroup -> User model
+// Other candidate fields -> UserProfile model
 export const updateCandidateProfile = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
@@ -291,27 +293,64 @@ export const updateCandidateProfile = async (req, res) => {
       });
     }
 
-    const profile = await UserProfile.findOneAndUpdate(
-      { userId },
-      {
-        $set: req.validatedBody,
-        $setOnInsert: { userId },
-      },
-      {
-        new: true,
-        upsert: true,
-        setDefaultsOnInsert: true,
-        runValidators: true,
-        context: "query",
-      },
-    );
+    const { categoryGroup, ...profileFields } = req.validatedBody;
+
+    let updatedUser = user;
+
+    // Update categoryGroup in User model only when provided.
+    if (categoryGroup !== undefined) {
+      updatedUser = await User.findOneAndUpdate(
+        {
+          _id: userId,
+          role: "user",
+          status: "active",
+        },
+        {
+          $set: { categoryGroup },
+        },
+        {
+          new: true,
+          runValidators: true,
+          context: "query",
+        },
+      ).select("_id name email categoryGroup");
+
+      if (!updatedUser) {
+        return res.status(404).json({
+          success: false,
+          message: "Active user account not found.",
+        });
+      }
+    }
+
+    let profile;
+
+    // Update UserProfile only when profile fields are provided.
+    if (Object.keys(profileFields).length > 0) {
+      profile = await UserProfile.findOneAndUpdate(
+        { userId },
+        {
+          $set: profileFields,
+          $setOnInsert: { userId },
+        },
+        {
+          new: true,
+          upsert: true,
+          setDefaultsOnInsert: true,
+          runValidators: true,
+          context: "query",
+        },
+      );
+    } else {
+      profile = await ensureResourceDocument(UserProfile, userId);
+    }
 
     return res.status(200).json({
       success: true,
       message: "Candidate profile updated successfully.",
       data: {
         candidate: {
-          categoryGroup: user.categoryGroup,
+          categoryGroup: updatedUser.categoryGroup,
           educationQualification: profile.educationQualification,
           preferredExamIds: profile.preferredExamIds,
           preferredPost: profile.preferredPost,
@@ -331,6 +370,7 @@ export const updateCandidateProfile = async (req, res) => {
   }
 };
 
+// GET: Avatar
 export const getAvatar = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
@@ -399,7 +439,6 @@ export const updateAvatar = async (req, res) => {
 
     const oldAvatarUrl = user.avatarUrl;
 
-    // Store the uploaded image URL/path.
     const updatedUser = await User.findOneAndUpdate(
       {
         _id: userId,
@@ -439,7 +478,6 @@ export const updateAvatar = async (req, res) => {
       },
     });
   } catch (error) {
-    // Clean up newly uploaded file if database update fails.
     if (uploadedFilePath) {
       await fs.unlink(uploadedFilePath).catch(() => {});
     }
@@ -509,4 +547,3 @@ export const removeAvatar = async (req, res) => {
     return sendServerError(res, error, "Remove avatar error:");
   }
 };
-// Avatar

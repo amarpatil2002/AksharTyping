@@ -186,6 +186,8 @@ function countEventWords(text) {
 /* Character comparison inside a substituted word                            */
 /* -------------------------------------------------------------------------- */
 
+// WORD exams count incorrect, missing, and extra characters only while
+// comparing a substituted word; this is not a full-text character result.
 function compareWordCharacters(expectedWord, typedWord, options = {}) {
   const unit = options.segmentationUnit;
   const expectedChars = graphemes(expectedWord, options.locale, unit);
@@ -405,6 +407,7 @@ function compareWords(expected, typed, options = {}) {
   const operations = [];
 
   function addCharacterMetrics(comparison) {
+    // Totals for the WORD exam's incorrect-character evidence are accumulated here.
     characterMetrics.comparedWords += 1;
     characterMetrics.expectedCharacters += comparison.expectedCharacters;
     characterMetrics.typedCharacters += comparison.typedCharacters;

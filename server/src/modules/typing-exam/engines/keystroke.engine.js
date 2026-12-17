@@ -12,7 +12,9 @@
  *   typedKeystrokes   all counted keystrokes in the typed text (gross)
  *   alignedKeystrokes typed keystrokes that match the passage in order
  *                     (longest common subsequence); an upper bound on the
- *                     number of correct keystrokes
+ *                     number of correct keystrokes. With byWord (WORD exams)
+ *                     letters are matched only inside the paired word, and
+ *                     the word must be more than half right to count
  *   errorKeystrokes   typed keystrokes that do not match the passage
  *   reachedKeystrokes passage keystrokes up to where the candidate stopped
  *
@@ -21,8 +23,9 @@
  */
 
 import { applyTextRules } from "./textNormalization.js";
+import { compareWords } from "./wordResult.engine.js";
 
-const KEYSTROKE_ENGINE_VERSION = "1.2.0";
+const KEYSTROKE_ENGINE_VERSION = "1.4.0";
 
 const DEFAULT_KEYSTROKE_RULES = Object.freeze({
   unit: "CODE_POINT",
@@ -48,12 +51,9 @@ const QWERTY_SHIFTED = /^[A-Z~!@#$%^&*()_+{}|:"<>?]$/;
 // block are typed with Shift. Checked against Devanagari; verify other scripts
 // with the exam authority and correct them through keyCosts if needed.
 const INSCRIPT_SHIFTED_OFFSETS = new Set([
-  0x01, 0x03,
-  0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12,
-  0x13, 0x14,
-  0x16, 0x18, 0x19, 0x1b, 0x1d, 0x1e, 0x20, 0x22, 0x23, 0x25, 0x27, 0x2b, 0x2d,
-  0x31, 0x33, 0x34, 0x36, 0x37,
-  0x45,
+  0x01, 0x03, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f, 0x10,
+  0x11, 0x12, 0x13, 0x14, 0x16, 0x18, 0x19, 0x1b, 0x1d, 0x1e, 0x20, 0x22, 0x23,
+  0x25, 0x27, 0x2b, 0x2d, 0x31, 0x33, 0x34, 0x36, 0x37, 0x45,
 ]);
 
 const SHIFT_RULES = Object.freeze({
@@ -115,13 +115,24 @@ function resolveKeystrokeRules(rules) {
   return resolved;
 }
 
-function splitUnits(text, rules, locale) {
-  const value = applyTextRules(text, {
+// Text settings come from the exam (textMetadata / countingRules) through
+// calculateKeystrokeMetrics; the defaults match the old behaviour.
+const normalizationOf = (rules) => rules.unicodeNormalization || "NFC";
+
+function cleanText(text, rules, locale) {
+  return applyTextRules(text, {
     ignoreZeroWidth: rules.ignoreZeroWidth,
-    normalizePunctuationVariants: true,
-    unicodeNormalization: "NFC",
+    normalizePunctuationVariants: rules.normalizePunctuationVariants !== false,
+    unicodeNormalization: normalizationOf(rules),
     locale,
   }).replace(/\r\n?/g, "\n");
+}
+
+const PUNCTUATION_KEY = /^[\p{P}\p{S}]+$/u;
+const isPunctuationKey = (key) => PUNCTUATION_KEY.test(key.value);
+
+function splitUnits(text, rules, locale) {
+  const value = cleanText(text, rules, locale);
 
   if (value.length > MAX_TEXT_LENGTH) {
     throw new RangeError("Text exceeds the maximum allowed length");
@@ -154,7 +165,7 @@ function toKeys(text, rules, locale, keyboardLayout) {
 
   for (const entry of rules.keyCosts) {
     if (entry?.layout !== keyboardLayout || !entry.sequence) continue;
-    const sequence = String(entry.sequence).normalize("NFC");
+    const sequence = String(entry.sequence).normalize(normalizationOf(rules));
     costs.set(sequence, Number(entry.presses));
     longest = Math.max(longest, Array.from(sequence).length);
   }
@@ -223,6 +234,7 @@ function reachedLength(expected, typed) {
 }
 
 // Longest common subsequence, weighted by key presses, with two rolling rows.
+// Returns the aligned presses and how many passage keys were reached.
 function countAligned(expectedKeys, typedKeys, caseSensitive, locale) {
   if (expectedKeys.length * typedKeys.length > MAX_ALIGNMENT_CELLS) {
     return null;
@@ -252,9 +264,142 @@ function countAligned(expectedKeys, typedKeys, caseSensitive, locale) {
     current.fill(0);
   }
 
+  return { aligned: previous[b.length], reachedKeys };
+}
+
+// Presses of the typed keys that match the expected keys in order, in one word.
+function matchedPresses(expectedKeys, typedKeys, fold) {
+  if (expectedKeys.length * typedKeys.length > MAX_ALIGNMENT_CELLS) return null;
+
+  const a = expectedKeys.map(fold);
+  const b = typedKeys.map(fold);
+  let previous = new Uint32Array(b.length + 1);
+  let current = new Uint32Array(b.length + 1);
+
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] =
+        a[i - 1] === b[j - 1]
+          ? previous[j - 1] + typedKeys[j - 1].presses
+          : Math.max(previous[j], current[j - 1]);
+    }
+    [previous, current] = [current, previous];
+  }
+
+  return previous[b.length];
+}
+
+// WORD exams: pair the words first (same alignment idea as the word result),
+// then match keys only inside each pair. Letters can no longer match across
+// words, and a line break typed as a space is not an error.
+//
+// When the exam ignores punctuation, punctuation-only words are dropped from
+// the pairing and punctuation keys are never errors (they are credited).
+function countAlignedByWord({
+  expectedText,
+  typedText,
+  config,
+  caseSensitive,
+  punctuationSensitive,
+  locale,
+  keyboardLayout,
+}) {
+  const split = (text) =>
+    cleanText(text, config, locale).split(/\s+/u).filter(Boolean);
+  const lower = (value) =>
+    caseSensitive ? value : value.toLocaleLowerCase(locale || undefined);
+  const keysOf = (text) => toKeys(text, config, locale, keyboardLayout);
+  const strip = (keys) =>
+    punctuationSensitive ? keys : keys.filter((key) => !isPunctuationKey(key));
+  const pairKey = (word) =>
+    lower(punctuationSensitive ? word : word.replace(/[\p{P}\p{S}]/gu, ""));
+
+  let expected = split(expectedText);
+  let typed = split(typedText);
+  let credited = 0;
+
+  if (!punctuationSensitive) {
+    const onlyPunctuation = (word) => PUNCTUATION_KEY.test(word);
+    for (const word of typed) {
+      if (onlyPunctuation(word)) credited += totalPresses(keysOf(word));
+    }
+    expected = expected.filter((word) => !onlyPunctuation(word));
+    typed = typed.filter((word) => !onlyPunctuation(word));
+  }
+
+  const { operations } = compareWords(
+    expected.map(pairKey).join(" "),
+    typed.map(pairKey).join(" "),
+    { locale },
+  );
+
+  const spacePresses = totalPresses(keysOf(" "));
+  let aligned = credited;
+  let reachedWords = 0;
+
+  for (const { index, typedIndex } of operations) {
+    if (index) reachedWords = Math.max(reachedWords, index);
+
+    // Skipped and extra words earn nothing.
+    if (!index || !typedIndex) continue;
+
+    const expectedKeys = keysOf(expected[index - 1]);
+    const typedKeys = keysOf(typed[typedIndex - 1]);
+    const expectedCompare = strip(expectedKeys);
+    const typedCompare = strip(typedKeys);
+
+    const matched = matchedPresses(expectedCompare, typedCompare, (key) =>
+      lower(key.value),
+    );
+    if (matched === null) return null;
+    // Half or less matched is a different word, not a typo.
+    if (matched * 2 <= totalPresses(expectedCompare)) continue;
+
+    aligned += matched + (totalPresses(typedKeys) - totalPresses(typedCompare));
+    // The space that ended this word.
+    if (typedIndex < typed.length) aligned += spacePresses;
+  }
+
   return {
-    aligned: previous[b.length],
-    reached: totalPresses(expectedKeys.slice(0, reachedKeys)),
+    aligned,
+    reached: totalPresses(keysOf(expected.slice(0, reachedWords).join(" "))),
+  };
+}
+
+// Character-style alignment. When the exam ignores punctuation, punctuation
+// keys are left out of the matching and are never counted as errors.
+function alignByKeys({
+  expectedKeys,
+  typedKeys,
+  caseSensitive,
+  punctuationSensitive,
+  locale,
+}) {
+  const keep = (key) => punctuationSensitive || !isPunctuationKey(key);
+  const expectedCompare = expectedKeys.filter(keep);
+  const typedCompare = typedKeys.filter(keep);
+
+  const result = countAligned(
+    expectedCompare,
+    typedCompare,
+    caseSensitive,
+    locale,
+  );
+  if (!result) return null;
+
+  // Map "keys reached" back to passage presses, punctuation included.
+  let seen = 0;
+  let reached = 0;
+  for (const key of expectedKeys) {
+    if (seen >= result.reachedKeys) break;
+    reached += key.presses;
+    if (keep(key)) seen += 1;
+  }
+
+  return {
+    aligned:
+      result.aligned + totalPresses(typedKeys) - totalPresses(typedCompare),
+    reached,
   };
 }
 
@@ -266,6 +411,11 @@ function calculateKeystrokeMetrics({
   caseSensitive = true,
   locale,
   keyboardLayout = null,
+  byWord = false,
+  // From the exam: countingRules / textMetadata.
+  punctuationSensitive = true,
+  normalizePunctuationVariants = true,
+  unicodeNormalization = "NFC",
 }) {
   if (typeof expectedText !== "string") {
     throw new TypeError("expectedText must be a string");
@@ -274,7 +424,11 @@ function calculateKeystrokeMetrics({
     throw new TypeError("typedText must be a string");
   }
 
-  const config = resolveKeystrokeRules(rules);
+  const config = {
+    ...resolveKeystrokeRules(rules),
+    normalizePunctuationVariants: normalizePunctuationVariants !== false,
+    unicodeNormalization,
+  };
 
   const expectedKeys = toKeys(
     expectedText.trim(),
@@ -287,13 +441,24 @@ function calculateKeystrokeMetrics({
   const expectedCount = totalPresses(expectedKeys);
   const typedCount = totalPresses(typedKeys);
 
-  const alignment = countAligned(
-    expectedKeys,
-    typedKeys,
-    caseSensitive,
-    locale,
-  );
-  const aligned = alignment ? alignment.aligned : null;
+  const alignment = byWord
+    ? countAlignedByWord({
+        expectedText,
+        typedText,
+        config,
+        caseSensitive,
+        punctuationSensitive: punctuationSensitive !== false,
+        locale,
+        keyboardLayout,
+      })
+    : alignByKeys({
+        expectedKeys,
+        typedKeys,
+        caseSensitive,
+        punctuationSensitive: punctuationSensitive !== false,
+        locale,
+      });
+  const aligned = alignment ? Math.min(alignment.aligned, typedCount) : null;
 
   const seconds = Number(elapsedSeconds);
   const hours = Number.isFinite(seconds) && seconds > 0 ? seconds / 3600 : 0;
@@ -313,7 +478,8 @@ function calculateKeystrokeMetrics({
     typedKeystrokes: typedCount,
     alignedKeystrokes: aligned,
     // null when the text is too long to align safely.
-    errorKeystrokes: aligned === null ? null : Math.max(0, typedCount - aligned),
+    errorKeystrokes:
+      aligned === null ? null : Math.max(0, typedCount - aligned),
     reachedKeystrokes: alignment ? alignment.reached : null,
     keystrokeAccuracy:
       aligned === null || typedCount === 0

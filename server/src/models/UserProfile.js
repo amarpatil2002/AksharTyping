@@ -48,10 +48,11 @@ const userProfileSchema = new mongoose.Schema(
       default: null,
     },
 
-    // Candidate information
+    // Candidate information (user-entered text)
     educationQualification: {
       type: String,
-      enum: ["10TH", "12TH", "DIPLOMA", "GRADUATE", "POST_GRADUATE", "OTHER"],
+      trim: true,
+      maxlength: 100,
       default: null,
     },
 
@@ -69,8 +70,9 @@ const userProfileSchema = new mongoose.Schema(
 
     preparationStatus: {
       type: String,
-      enum: ["BEGINNER", "PREPARING", "ADVANCED", "EXAM_READY"],
-      default: "BEGINNER",
+      trim: true,
+      maxlength: 100,
+      default: null,
     },
   },
   {

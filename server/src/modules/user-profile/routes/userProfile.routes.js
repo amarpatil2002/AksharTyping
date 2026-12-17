@@ -22,9 +22,14 @@ import {
   updateCandidateProfileSchema,
 } from "../validations/userProfile.validation.js";
 
+// Import your actual avatar upload middleware here.
+// Example:
+// import { uploadAvatar } from "../../../middleware/uploadAvatar.js";
+
 const router = Router();
 const handle = asyncHandler;
 
+// Normal user authorization
 const requireNormalUser = (req, res, next) => {
   if (req.user?.role !== "user") {
     return res.status(403).json({
@@ -36,7 +41,7 @@ const requireNormalUser = (req, res, next) => {
   next();
 };
 
-// Authentication and normal-user authorization
+// Authentication and authorization
 router.use(verifyToken);
 router.use(requireNormalUser);
 
@@ -44,13 +49,14 @@ router.use(requireNormalUser);
 router.get("/profile", handle(getCompleteProfile));
 
 // Account information
+// Only name is editable. Email is rejected by strict validation.
 router.patch(
   "/profile/account",
   validateRequest(updateUserSchema, "body"),
   handle(updateUserAccount),
 );
 
-// Personal profile
+// Personal information
 router.get("/profile/personal", handle(getPersonalProfile));
 
 router.patch(
@@ -59,7 +65,7 @@ router.patch(
   handle(updatePersonalProfile),
 );
 
-// Candidate profile
+// Candidate information
 router.get("/profile/candidate", handle(getCandidateProfile));
 
 router.patch(
@@ -68,11 +74,15 @@ router.patch(
   handle(updateCandidateProfile),
 );
 
-// Avatar upload route should be added separately
-// after implementing the avatar controller and upload middleware.
+// Avatar
 router.get("/profile/avatar", handle(getAvatar));
 
-// router.patch("/profile/avatar", uploadAvatar.single("avatar"), updateAvatar);
+// Enable after importing your configured uploadAvatar middleware.
+// router.patch(
+//   "/profile/avatar",
+//   uploadAvatar.single("avatar"),
+//   handle(updateAvatar),
+// );
 
 router.delete("/profile/avatar", handle(removeAvatar));
 

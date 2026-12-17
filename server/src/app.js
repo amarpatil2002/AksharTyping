@@ -7,13 +7,14 @@ import cookieParser from "cookie-parser";
 import adminAuthRoutes from "./modules/admin/admin-auth/adminAuth.routes.js";
 import adminUserRoutes from "./modules/admin/admin-users/user.routes.js";
 import adminTypingExamRoutes from "./modules/typing-exam/routes/admin.routes.js";
-import dashboardRoutes from "./modules/user-dahboard/dashboard.routes.js";
+import dashboardRoutes from "./modules/user-dashboard/dashboard.routes.js";
 
 //user routes
 import authRoutes from "./modules/auth/auth.routes.js";
 import userTypingExamRoutes from "./modules/typing-exam/routes/user.routes.js";
 import userProfileRoutes from "./modules/user-profile/routes/userProfile.routes.js";
 // import userPreferenceRoutes from "./modules/user-profile/routes/userPreference.routes.js";
+import leaderboardRoutes from "./modules/leaderboard/leaderboard.routes.js";
 
 import errorHandler from "./middleware/errorHandler.js";
 import { apiLimiter } from "./middleware/rateLimiters.js";
@@ -75,10 +76,11 @@ app.use("/api/v1/admin/typing", adminTypingExamRoutes);
 
 //user routes
 app.use("/api/v1/auth", authRoutes);
+app.use("/api/v1", dashboardRoutes);
 app.use("/api/v1/user", userProfileRoutes);
 // app.use("/api/v1/user", userPreferenceRoutes);
 app.use("/api/v1/typing", userTypingExamRoutes);
-app.use("/api/v1", dashboardRoutes);
+app.use("/api/v1/leaderboard", leaderboardRoutes);
 
 app.use(errorHandler);
 

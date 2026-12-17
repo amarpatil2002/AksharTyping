@@ -26,27 +26,15 @@ const dateOfBirthSchema = z
   )
   .transform((value) => new Date(`${value}T00:00:00.000Z`));
 
-// Enums
+// Category group: User model
+const categoryGroupSchema = z.enum(["OPEN", "RESERVED"]);
+
+// Gender: UserProfile model
 const genderSchema = z.enum(["male", "female", "other", "prefer_not_to_say"]);
 
-const educationSchema = z.enum([
-  "10TH",
-  "12TH",
-  "DIPLOMA",
-  "GRADUATE",
-  "POST_GRADUATE",
-  "OTHER",
-]);
-
-const preparationStatusSchema = z.enum([
-  "BEGINNER",
-  "PREPARING",
-  "ADVANCED",
-  "EXAM_READY",
-]);
-
-// 1. Update account information (User model)
+// 1. Update account information
 // PATCH /profile/account
+// Email is intentionally excluded and cannot be changed.
 export const updateUserSchema = z
   .object({
     name: z
@@ -61,8 +49,9 @@ export const updateUserSchema = z
     message: "At least one account field is required.",
   });
 
-// 2. Update personal information (UserProfile model)
+// 2. Update personal information
 // PATCH /profile/personal
+// Stored in UserProfile model.
 export const updatePersonalProfileSchema = z
   .object({
     dateOfBirth: z.union([dateOfBirthSchema, z.null()]).optional(),
@@ -87,24 +76,37 @@ export const updatePersonalProfileSchema = z
     message: "At least one personal information field is required.",
   });
 
-// 3. Update candidate information (UserProfile model)
+// 3. Update candidate information
 // PATCH /profile/candidate
+// categoryGroup is stored in User.
+// Other fields are stored in UserProfile.
 export const updateCandidateProfileSchema = z
   .object({
-    educationQualification: z.union([educationSchema, z.null()]).optional(),
+    categoryGroup: categoryGroupSchema.optional(),
+
+    educationQualification: optionalNullableText(
+      100,
+      "Education qualification",
+    ),
 
     preferredExamIds: z
-      .array(z.string().trim().min(1).max(100))
-      .max(30, "You can select at most 30 preferred exams.")
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1, "Preferred exam cannot be empty.")
+          .max(100, "Preferred exam cannot exceed 100 characters."),
+      )
+      .max(30, "You can enter at most 30 preferred exams.")
       .refine(
         (items) => new Set(items).size === items.length,
-        "Duplicate exam IDs are not allowed.",
+        "Duplicate preferred exams are not allowed.",
       )
       .optional(),
 
     preferredPost: optionalNullableText(100, "Preferred post"),
 
-    preparationStatus: preparationStatusSchema.optional(),
+    preparationStatus: optionalNullableText(100, "Preparation status"),
   })
   .strict()
   .refine((data) => Object.keys(data).length > 0, {

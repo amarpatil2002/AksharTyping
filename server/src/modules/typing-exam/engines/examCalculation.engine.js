@@ -519,13 +519,20 @@ function calculateCoreResultByType({
   effectiveOptions.segmentationUnit = keystrokeRules.unit;
 
   // What was actually applied. Saved with the result for later explanation.
+  // Layout: the caller's, else the exam's only allowed layout. Without a
+  // layout, countShift and keyCosts have nothing to apply to.
+  const examLayouts = toPlainObject(exam?.textMetadata).keyboardLayouts;
+  const allowedLayouts = Array.isArray(examLayouts) ? examLayouts : [];
+  const effectiveKeyboardLayout =
+    keyboardLayout ?? (allowedLayouts.length === 1 ? allowedLayouts[0] : null);
+
   const counting = {
     segmentationUnit: effectiveOptions.segmentationUnit,
     caseSensitive: effectiveOptions.caseSensitive,
     punctuationSensitive: effectiveOptions.punctuationSensitive ?? true,
     whitespaceSensitive: effectiveOptions.whitespaceSensitive ?? false,
     unicodeNormalization: effectiveOptions.unicodeNormalization,
-    keyboardLayout,
+    keyboardLayout: effectiveKeyboardLayout,
     locale: effectiveOptions.locale ?? null,
   };
 
@@ -578,9 +585,26 @@ function calculateCoreResultByType({
       rules: keystrokeRules,
       caseSensitive: effectiveOptions.caseSensitive,
       locale: effectiveOptions.locale,
-      keyboardLayout,
+      keyboardLayout: effectiveKeyboardLayout,
+      // WORD exams pair words first, so letters never match across words.
+      byWord: effectiveExamType === "WORD",
+      // Exam data that must reach the keystroke count too.
+      punctuationSensitive: effectiveOptions.punctuationSensitive ?? true,
+      normalizePunctuationVariants:
+        effectiveOptions.normalizePunctuationVariants ?? true,
+      unicodeNormalization: effectiveOptions.unicodeNormalization,
     }),
     rulesSource: exam?.keystrokeRules ? "EXAM" : "DEFAULT",
+    keyboardLayoutSource: keyboardLayout
+      ? "CANDIDATE"
+      : effectiveKeyboardLayout
+        ? "EXAM"
+        : "NONE",
+    // false: the candidate used a layout the exam does not list.
+    keyboardLayoutAllowed:
+      !effectiveKeyboardLayout ||
+      allowedLayouts.length === 0 ||
+      allowedLayouts.includes(effectiveKeyboardLayout),
   };
 
   // Full / half mistakes, for every exam type.
@@ -605,18 +629,20 @@ function calculateCoreResultByType({
   });
 
   if (effectiveExamType === "WORD") {
+    // In WORD exams, incorrect-character counts come from calculateWordResult's
+    // substituted-word comparisons; a separate character result is not used.
     const wordResult = calculateWordResult({
       ...commonInput,
       options: wordOptions,
     });
-    const characterResult = calculateCharacterResult({
-      ...commonInput,
-      options: characterOptions,
-    });
+    // const characterResult = calculateCharacterResult({
+    //   ...commonInput,
+    //   options: characterOptions,
+    // });
 
     return {
       word: wordResult,
-      character: characterResult,
+      // character: characterResult,
       hybrid: null,
       keystrokes,
       mistakes,

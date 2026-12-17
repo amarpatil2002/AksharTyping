@@ -131,13 +131,22 @@ function summarizeKeystrokes(keystrokes) {
   return {
     unit: keystrokes.unit,
     layout: keystrokes.keyboardLayout ?? null,
+    layoutSource: keystrokes.keyboardLayoutSource ?? null,
+    layoutAllowed: keystrokes.keyboardLayoutAllowed ?? null,
+    rulesSource: keystrokes.rulesSource ?? null,
+    shiftCounted: keystrokes.shiftCounted ?? false,
+    keystrokesPerWord: keystrokes.keystrokesPerWord ?? null,
     expected: keystrokes.expectedKeystrokes,
+    reached: keystrokes.reachedKeystrokes ?? null,
     typed: keystrokes.typedKeystrokes,
     matched: keystrokes.alignedKeystrokes,
     errors: keystrokes.errorKeystrokes ?? null,
     accuracy: keystrokes.keystrokeAccuracy ?? null,
     grossKdph: keystrokes.grossKdph,
     alignedKdph: keystrokes.alignedKdph,
+    typedStandardWords: keystrokes.typedStandardWords ?? null,
+    grossStandardWpm: keystrokes.grossStandardWpm ?? null,
+    alignedStandardWpm: keystrokes.alignedStandardWpm ?? null,
   };
 }
 

@@ -94,10 +94,48 @@ const resultDetailsQuery = z
   })
   .strict();
 
+/**
+ * =========================================================
+ * CUSTOM PASSAGE (user-created)
+ * Language, script, keyboard etc. come from the exam,
+ * so the user only sends examId, title, text, difficulty.
+ * Script / language matching is checked in the controller
+ * with validatePassage(), because it needs the exam.
+ * =========================================================
+ */
+const CUSTOM_PASSAGE_DIFFICULTIES = ["EASY", "MEDIUM", "HARD"];
+
+const createCustomPassageBody = z
+  .object({
+    examId: objectId,
+    title: z.string().trim().min(3, "Title is too short").max(120),
+    text: z.string().min(1, "Text is required").max(20000),
+    difficulty: z.enum(CUSTOM_PASSAGE_DIFFICULTIES),
+  })
+  .strict();
+
+const customPassageIdParams = z
+  .object({
+    passageId: objectId,
+  })
+  .strict();
+
+const customPassageListQuery = z
+  .object({
+    examId: objectId.optional(),
+    difficulty: z.enum(CUSTOM_PASSAGE_DIFFICULTIES).optional(),
+    page: z.coerce.number().int().min(1).max(100000).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+
 export {
   startAttemptBody,
   submitAttemptBody,
   attemptIdParams,
   passageListQuery,
   resultDetailsQuery,
+  createCustomPassageBody,
+  customPassageIdParams,
+  customPassageListQuery,
 };

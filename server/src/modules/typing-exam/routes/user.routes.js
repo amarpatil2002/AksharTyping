@@ -18,6 +18,9 @@ import {
   attemptIdParams,
   passageListQuery,
   resultDetailsQuery,
+  createCustomPassageBody,
+  customPassageIdParams,
+  customPassageListQuery,
 } from "../validators/user.validation.js";
 
 const router = Router();
@@ -50,6 +53,45 @@ router.get(
   "/passages",
   validateRequest(passageListQuery, "query"),
   handle(controller.listActivePassages),
+);
+
+/**
+ * =========================================================
+ * CUSTOM PASSAGES — AUTHENTICATED USERS ONLY
+ * (create, list, get one, delete — no update)
+ * =========================================================
+ */
+
+// Create custom passage
+router.post(
+  "/custom-passages",
+  verifyToken,
+  validateRequest(createCustomPassageBody),
+  handle(controller.createCustomPassage),
+);
+
+// List my custom passages
+router.get(
+  "/custom-passages",
+  verifyToken,
+  validateRequest(customPassageListQuery, "query"),
+  handle(controller.listMyCustomPassages),
+);
+
+// Get one of my custom passages
+router.get(
+  "/custom-passages/:passageId",
+  verifyToken,
+  validateRequest(customPassageIdParams, "params"),
+  handle(controller.getCustomPassage),
+);
+
+// Delete one of my custom passages
+router.delete(
+  "/custom-passages/:passageId",
+  verifyToken,
+  validateRequest(customPassageIdParams, "params"),
+  handle(controller.deleteCustomPassage),
 );
 
 /**

@@ -92,3 +92,49 @@ export async function paginate(
     pagination: getPaginationMeta(currentPage, pageLimit, total),
   };
 }
+
+export async function paginateAggregate(
+  model,
+  pipeline,
+  {
+    page = DEFAULT_PAGE,
+    limit = DEFAULT_LIMIT,
+    maxLimit = MAX_LIMIT,
+    defaultLimit = DEFAULT_LIMIT,
+    dataPipeline = [],
+    dataField = "data",
+  } = {},
+) {
+  if (!model || typeof model.aggregate !== "function") {
+    throw new TypeError("paginateAggregate requires a Mongoose model with aggregate.");
+  }
+  if (!Array.isArray(pipeline) || !Array.isArray(dataPipeline)) {
+    throw new TypeError("Aggregation pipelines must be arrays.");
+  }
+
+  const { page: currentPage, limit: pageLimit, skip } = getPagination(
+    { page, limit },
+    { defaultPage: DEFAULT_PAGE, defaultLimit, maxLimit },
+  );
+
+  const [result] = await model.aggregate([
+    ...pipeline,
+    {
+      $facet: {
+        [dataField]: [
+          { $skip: skip },
+          { $limit: pageLimit },
+          ...dataPipeline,
+        ],
+        totalCount: [{ $count: "total" }],
+      },
+    },
+  ]).allowDiskUse(true);
+
+  const total = result?.totalCount?.[0]?.total || 0;
+
+  return {
+    data: result?.[dataField] || [],
+    pagination: getPaginationMeta(currentPage, pageLimit, total),
+  };
+}
