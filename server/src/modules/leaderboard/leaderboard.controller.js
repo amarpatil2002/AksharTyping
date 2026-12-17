@@ -1,5 +1,11 @@
+import mongoose from "mongoose";
 import TypingResult from "../../modules/typing-exam/models/TypingResult.js";
 import { getPagination, getPaginationMeta } from "../../utils/pagination.js";
+
+const USER_COLLECTION = "users";
+
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
 
 const LEADERBOARD_METRICS = {
   word: {
@@ -7,11 +13,13 @@ const LEADERBOARD_METRICS = {
     accuracyField: "coreResult.word.accuracy",
     unit: "WPM",
   },
+
   character: {
     scoreField: "coreResult.character.correctCpm",
     accuracyField: "coreResult.character.accuracy",
     unit: "CPM",
   },
+
   keystrokes: {
     scoreField: "coreResult.keystrokes.alignedKdph",
     accuracyField: "coreResult.keystrokes.keystrokeAccuracy",
@@ -21,578 +29,792 @@ const LEADERBOARD_METRICS = {
 
 const VALID_PERIODS = ["all-time", "weekly", "monthly"];
 
-const USER_COLLECTION = "users";
-const EXAM_COLLECTION = "typingexams";
+/* -------------------------------------------------------------------------- */
+/*                              Configuration                                 */
+/* -------------------------------------------------------------------------- */
 
-/**
- * Validate query parameters.
- */
-const getLeaderboardConfig = (req, res) => {
-  const metric = String(req.query.metric || "word")
-    .trim()
-    .toLowerCase();
+const getLeaderboardConfig = (query = {}) => {
+  const metric = String(query.metric || "word").toLowerCase();
+  const period = String(query.period || "all-time").toLowerCase();
 
-  const period = String(req.query.period || "all-time")
-    .trim()
-    .toLowerCase();
+  const keyboardLayout = query.keyboardLayout
+    ? String(query.keyboardLayout).toUpperCase()
+    : null;
 
-  const config = LEADERBOARD_METRICS[metric];
-
-  if (!config) {
-    res.status(400).json({
-      success: false,
-      message: "Invalid leaderboard metric",
-    });
-    return null;
+  if (!LEADERBOARD_METRICS[metric]) {
+    const error = new Error(
+      "Invalid metric. Use word, character, or keystrokes.",
+    );
+    error.statusCode = 400;
+    throw error;
   }
 
   if (!VALID_PERIODS.includes(period)) {
-    res.status(400).json({
-      success: false,
-      message: "Invalid leaderboard period",
-    });
-    return null;
+    const error = new Error(
+      "Invalid period. Use all-time, weekly, or monthly.",
+    );
+    error.statusCode = 400;
+    throw error;
   }
-
-  const keyboardLayout = req.query.keyboardLayout
-    ? String(req.query.keyboardLayout).trim().toUpperCase()
-    : null;
 
   return {
     metric,
     period,
-    config,
     keyboardLayout,
+    ...LEADERBOARD_METRICS[metric],
   };
 };
 
-/**
- * Common filters for all leaderboard APIs.
- */
-const buildLeaderboardMatch = ({ config, period, keyboardLayout }) => {
+/* -------------------------------------------------------------------------- */
+/*                                  Period                                    */
+/* -------------------------------------------------------------------------- */
+
+const getDateFilter = (period) => {
   const now = new Date();
-  let startDate = null;
 
   if (period === "weekly") {
-    startDate = new Date(now);
-    startDate.setUTCHours(0, 0, 0, 0);
-
-    const daysSinceMonday = (startDate.getUTCDay() + 6) % 7;
-
-    startDate.setUTCDate(startDate.getUTCDate() - daysSinceMonday);
+    const date = new Date(now);
+    date.setDate(date.getDate() - 7);
+    return date;
   }
 
   if (period === "monthly") {
-    startDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const date = new Date(now);
+    date.setMonth(date.getMonth() - 1);
+    return date;
   }
 
+  return null;
+};
+
+/* -------------------------------------------------------------------------- */
+/*                              Match conditions                              */
+/* -------------------------------------------------------------------------- */
+
+const buildLeaderboardMatch = (config) => {
   const match = {
     userId: {
       $exists: true,
       $ne: null,
     },
 
-    isDemo: { $ne: true },
-    isGuest: { $ne: true },
-
-    "metadata.inputEvents.status": {
-      $ne: "REJECTED",
-    },
-
-    [config.scoreField]: {
-      $gt: 0,
-      $type: "number",
-    },
-
-    [config.accuracyField]: {
-      $gte: 0,
-      $lte: 100,
-      $type: "number",
+    // Exclude only demo attempts.
+    // Passed, failed, rejected and guest attempts are included.
+    isDemo: {
+      $ne: true,
     },
 
     createdAt: {
-      $lte: now,
+      $exists: true,
+      $lte: new Date(),
     },
   };
+
+  const startDate = getDateFilter(config.period);
 
   if (startDate) {
     match.createdAt.$gte = startDate;
   }
 
-  if (keyboardLayout) {
-    match["coreResult.keystrokes.keyboardLayout"] = keyboardLayout;
+  if (config.keyboardLayout) {
+    match["coreResult.keystrokes.keyboardLayout"] = config.keyboardLayout;
   }
 
   return match;
 };
 
-/**
- * Shared ranking pipeline.
- *
- * Ranking priority:
- * 1. Higher speed
- * 2. Higher accuracy
- * 3. Fewer penalised mistakes
- * 4. Earlier completion
- * 5. Lower result ID
- *
- * Each user gets only their best attempt.
- */
-const buildRankingStages = (config, match) => [
-  {
-    $match: match,
-  },
+/* -------------------------------------------------------------------------- */
+/*                         Safe numeric conversion                            */
+/* -------------------------------------------------------------------------- */
 
-  {
-    $set: {
-      _penalisedMistakes: {
-        $ifNull: ["$coreResult.mistakes.penalisedMistakes", 0],
-      },
+const numericValue = (field) => ({
+  $convert: {
+    input: field,
+    to: "double",
+    onError: 0,
+    onNull: 0,
+  },
+});
+
+/* -------------------------------------------------------------------------- */
+/*                         Ranking aggregation pipeline                       */
+/* -------------------------------------------------------------------------- */
+
+const buildRankingStages = (config, match) => {
+  const scorePath = `$${config.scoreField}`;
+  const accuracyPath = `$${config.accuracyField}`;
+
+  return [
+    {
+      $match: match,
     },
-  },
 
-  // Single composite sorting field.
-  {
-    $set: {
-      _rankOrder: {
-        score: {
-          $multiply: [-1, `$${config.scoreField}`],
+    // Create one sortable field for chronological attempt ordering.
+    // Date is followed by ObjectId to break timestamp ties.
+    {
+      $set: {
+        _attemptOrder: {
+          $concat: [
+            {
+              $dateToString: {
+                date: "$createdAt",
+                format: "%Y%m%d%H%M%S%L",
+                timezone: "UTC",
+              },
+            },
+            "_",
+            {
+              $toString: "$_id",
+            },
+          ],
         },
-        accuracy: {
-          $multiply: [-1, `$${config.accuracyField}`],
+      },
+    },
+
+    // Number each user's attempts from newest to oldest.
+    // IMPORTANT: sortBy has exactly one top-level field.
+    {
+      $setWindowFields: {
+        partitionBy: "$userId",
+
+        sortBy: {
+          _attemptOrder: -1,
         },
-        mistakes: "$_penalisedMistakes",
-        createdAt: "$createdAt",
-        resultId: "$_id",
+
+        output: {
+          attemptNumber: {
+            $documentNumber: {},
+          },
+        },
       },
     },
-  },
 
-  // Select the best result of each user.
-  {
-    $sort: {
-      _rankOrder: 1,
-    },
-  },
-
-  {
-    $group: {
-      _id: "$userId",
-      result: {
-        $first: "$$ROOT",
+    // Keep latest 10 attempts per user.
+    // No result-status filtering is performed.
+    {
+      $match: {
+        attemptNumber: {
+          $lte: 10,
+        },
       },
     },
-  },
 
-  {
-    $replaceRoot: {
-      newRoot: "$result",
+    // Make latest attempt first before grouping.
+    {
+      $sort: {
+        userId: 1,
+        attemptNumber: 1,
+      },
     },
-  },
 
-  // Calculate actual global rank.
-  {
-    $setWindowFields: {
-      sortBy: {
+    // Group latest 10 attempts by user.
+    {
+      $group: {
+        _id: "$userId",
+
+        latestTest: {
+          $first: "$$ROOT",
+        },
+
+        attempts: {
+          $push: {
+            score: numericValue(scorePath),
+            accuracy: numericValue(accuracyPath),
+
+            wpm: numericValue("$coreResult.word.correctWpm"),
+
+            cpm: numericValue("$coreResult.character.correctCpm"),
+
+            kdph: numericValue("$coreResult.keystrokes.alignedKdph"),
+
+            typedKeystrokes: numericValue(
+              "$coreResult.keystrokes.typedKeystrokes",
+            ),
+
+            alignedKeystrokes: numericValue(
+              "$coreResult.keystrokes.alignedKeystrokes",
+            ),
+
+            errorKeystrokes: numericValue(
+              "$coreResult.keystrokes.errorKeystrokes",
+            ),
+
+            fullMistakes: numericValue("$coreResult.mistakes.fullMistakes"),
+
+            halfMistakes: numericValue("$coreResult.mistakes.halfMistakes"),
+
+            ignoredMistakes: numericValue(
+              "$coreResult.mistakes.ignoredMistakes",
+            ),
+
+            totalMistakes: numericValue("$coreResult.mistakes.totalMistakes"),
+
+            penalisedMistakes: numericValue(
+              "$coreResult.mistakes.penalisedMistakes",
+            ),
+          },
+        },
+      },
+    },
+
+    // Calculate averages from all selected attempts.
+    // Missing or invalid numeric values count as zero.
+    {
+      $set: {
+        attemptCount: {
+          $size: "$attempts",
+        },
+
+        averages: {
+          score: {
+            $avg: "$attempts.score",
+          },
+
+          accuracy: {
+            $avg: "$attempts.accuracy",
+          },
+
+          wpm: {
+            $avg: "$attempts.wpm",
+          },
+
+          cpm: {
+            $avg: "$attempts.cpm",
+          },
+
+          kdph: {
+            $avg: "$attempts.kdph",
+          },
+
+          typedKeystrokes: {
+            $avg: "$attempts.typedKeystrokes",
+          },
+
+          alignedKeystrokes: {
+            $avg: "$attempts.alignedKeystrokes",
+          },
+
+          errorKeystrokes: {
+            $avg: "$attempts.errorKeystrokes",
+          },
+
+          fullMistakes: {
+            $avg: "$attempts.fullMistakes",
+          },
+
+          halfMistakes: {
+            $avg: "$attempts.halfMistakes",
+          },
+
+          ignoredMistakes: {
+            $avg: "$attempts.ignoredMistakes",
+          },
+
+          totalMistakes: {
+            $avg: "$attempts.totalMistakes",
+          },
+
+          penalisedMistakes: {
+            $avg: "$attempts.penalisedMistakes",
+          },
+        },
+
+        // Second newest attempt.
+        previousTest: {
+          $arrayElemAt: ["$attempts", 1],
+        },
+      },
+    },
+
+    // Compare latest attempt with previous attempt.
+    {
+      $set: {
+        lastTestTrend: {
+          scoreDelta: {
+            $cond: [
+              { $gt: ["$attemptCount", 1] },
+              {
+                $subtract: [
+                  numericValue(`$latestTest.${config.scoreField}`),
+                  "$previousTest.score",
+                ],
+              },
+              null,
+            ],
+          },
+
+          wpmDelta: {
+            $cond: [
+              { $gt: ["$attemptCount", 1] },
+              {
+                $subtract: [
+                  numericValue("$latestTest.coreResult.word.correctWpm"),
+                  "$previousTest.wpm",
+                ],
+              },
+              null,
+            ],
+          },
+
+          accuracyDelta: {
+            $cond: [
+              { $gt: ["$attemptCount", 1] },
+              {
+                $subtract: [
+                  numericValue(`$latestTest.${config.accuracyField}`),
+                  "$previousTest.accuracy",
+                ],
+              },
+              null,
+            ],
+          },
+
+          mistakesDelta: {
+            $cond: [
+              { $gt: ["$attemptCount", 1] },
+              {
+                $subtract: [
+                  numericValue("$latestTest.coreResult.mistakes.totalMistakes"),
+                  "$previousTest.totalMistakes",
+                ],
+              },
+              null,
+            ],
+          },
+
+          keystrokesDelta: {
+            $cond: [
+              { $gt: ["$attemptCount", 1] },
+              {
+                $subtract: [
+                  numericValue(
+                    "$latestTest.coreResult.keystrokes.typedKeystrokes",
+                  ),
+                  "$previousTest.typedKeystrokes",
+                ],
+              },
+              null,
+            ],
+          },
+        },
+      },
+    },
+
+    // Composite ranking criteria stored in one top-level field.
+    {
+      $set: {
+        _rankOrder: {
+          score: {
+            $multiply: [-1, "$averages.score"],
+          },
+
+          accuracy: {
+            $multiply: [-1, "$averages.accuracy"],
+          },
+
+          mistakes: "$averages.penalisedMistakes",
+
+          latestActivity: {
+            $multiply: [
+              -1,
+              {
+                $toLong: "$latestTest.createdAt",
+              },
+            ],
+          },
+
+          userId: "$_id",
+        },
+      },
+    },
+
+    // Global rank.
+    // sortBy contains exactly ONE top-level field.
+    {
+      $setWindowFields: {
+        sortBy: {
+          _rankOrder: 1,
+        },
+
+        output: {
+          rank: {
+            $documentNumber: {},
+          },
+        },
+      },
+    },
+
+    {
+      $sort: {
         _rankOrder: 1,
       },
-      output: {
-        rank: {
-          $documentNumber: {},
-        },
-      },
     },
-  },
+  ];
+};
 
-  {
-    $sort: {
-      _rankOrder: 1,
-    },
-  },
-];
+/* -------------------------------------------------------------------------- */
+/*                              User lookup                                   */
+/* -------------------------------------------------------------------------- */
 
-/**
- * Fetch public candidate and exam details.
- */
-const buildDetailsStages = () => [
+const buildUserLookupStages = () => [
   {
     $lookup: {
       from: USER_COLLECTION,
-      localField: "userId",
+      localField: "_id",
       foreignField: "_id",
+
       pipeline: [
         {
           $project: {
-            _id: 0,
             name: 1,
+            fullName: 1,
+            username: 1,
             avatarUrl: 1,
+            avatar: 1,
           },
         },
       ],
-      as: "candidate",
+
+      as: "user",
     },
   },
 
   {
     $unwind: {
-      path: "$candidate",
+      path: "$user",
       preserveNullAndEmptyArrays: true,
     },
   },
+];
 
+/* -------------------------------------------------------------------------- */
+/*                                Projection                                  */
+/* -------------------------------------------------------------------------- */
+
+const buildProjectionStages = (config) => [
   {
-    $lookup: {
-      from: EXAM_COLLECTION,
-      localField: "examId",
-      foreignField: "_id",
-      pipeline: [
-        {
-          $project: {
-            _id: 0,
-            name: 1,
-            code: 1,
-            authority: 1,
-            post: 1,
-            state: 1,
-            examType: 1,
-            scope: 1,
+    $project: {
+      _id: 0,
+
+      userId: "$_id",
+
+      rank: 1,
+
+      candidate: {
+        name: {
+          $ifNull: [
+            "$user.name",
+            {
+              $ifNull: [
+                "$user.fullName",
+                {
+                  $ifNull: ["$user.username", "Unknown candidate"],
+                },
+              ],
+            },
+          ],
+        },
+
+        avatar: {
+          $ifNull: ["$user.avatarUrl", "$user.avatar"],
+        },
+      },
+
+      attemptCount: 1,
+
+      score: {
+        $round: ["$averages.score", 2],
+      },
+
+      accuracy: {
+        $round: ["$averages.accuracy", 2],
+      },
+
+      speed: {
+        wpm: {
+          $round: ["$averages.wpm", 2],
+        },
+
+        cpm: {
+          $round: ["$averages.cpm", 2],
+        },
+
+        kdph: {
+          $round: ["$averages.kdph", 2],
+        },
+      },
+
+      keystrokes: {
+        typed: {
+          $round: ["$averages.typedKeystrokes", 2],
+        },
+
+        aligned: {
+          $round: ["$averages.alignedKeystrokes", 2],
+        },
+
+        errors: {
+          $round: ["$averages.errorKeystrokes", 2],
+        },
+      },
+
+      mistakes: {
+        full: {
+          $round: ["$averages.fullMistakes", 2],
+        },
+
+        half: {
+          $round: ["$averages.halfMistakes", 2],
+        },
+
+        ignored: {
+          $round: ["$averages.ignoredMistakes", 2],
+        },
+
+        total: {
+          $round: ["$averages.totalMistakes", 2],
+        },
+
+        penalised: {
+          $round: ["$averages.penalisedMistakes", 2],
+        },
+      },
+
+      lastTestTrend: {
+        scoreDelta: {
+          $round: ["$lastTestTrend.scoreDelta", 2],
+        },
+
+        wpmDelta: {
+          $round: ["$lastTestTrend.wpmDelta", 2],
+        },
+
+        accuracyDelta: {
+          $round: ["$lastTestTrend.accuracyDelta", 2],
+        },
+
+        mistakesDelta: {
+          $round: ["$lastTestTrend.mistakesDelta", 2],
+        },
+
+        keystrokesDelta: {
+          $round: ["$lastTestTrend.keystrokesDelta", 2],
+        },
+      },
+
+      achievedAt: "$latestTest.createdAt",
+
+      unit: {
+        $literal: config.unit,
+      },
+    },
+  },
+];
+
+/* -------------------------------------------------------------------------- */
+/*                             Pipeline builder                               */
+/* -------------------------------------------------------------------------- */
+
+const buildRankedPipeline = (config) => [
+  ...buildRankingStages(config, buildLeaderboardMatch(config)),
+
+  ...buildUserLookupStages(),
+
+  ...buildProjectionStages(config),
+];
+
+/* -------------------------------------------------------------------------- */
+/*                              Response formatter                            */
+/* -------------------------------------------------------------------------- */
+
+const formatLeaderboardRows = (rows, currentUserId = null) => {
+  const currentId = currentUserId ? String(currentUserId) : null;
+
+  return rows.map((row) => {
+    const { userId, ...leaderboardRow } = row;
+
+    return {
+      ...leaderboardRow,
+
+      isMe: currentId ? String(userId) === currentId : false,
+    };
+  });
+};
+
+/* -------------------------------------------------------------------------- */
+/*                            Public leaderboard                              */
+/* -------------------------------------------------------------------------- */
+
+// GET /leaderboard/rank
+export const getLeaderboard = async (req, res) => {
+  const config = getLeaderboardConfig(req.query);
+
+  const { page, limit, skip } = getPagination(req.query, {
+    defaultLimit: DEFAULT_LIMIT,
+    maxLimit: MAX_LIMIT,
+  });
+
+  const [result] = await TypingResult.aggregate([
+    ...buildRankingStages(config, buildLeaderboardMatch(config)),
+
+    {
+      $facet: {
+        data: [
+          {
+            $skip: skip,
           },
-        },
-      ],
-      as: "exam",
+
+          {
+            $limit: limit,
+          },
+
+          ...buildUserLookupStages(),
+          ...buildProjectionStages(config),
+        ],
+
+        metadata: [
+          {
+            $count: "total",
+          },
+        ],
+      },
     },
-  },
+  ]);
 
-  {
-    $unwind: {
-      path: "$exam",
-      preserveNullAndEmptyArrays: true,
+  const rows = result?.data || [];
+  const total = result?.metadata?.[0]?.total || 0;
+
+  return res.status(200).json({
+    success: true,
+
+    data: {
+      leaderboard: formatLeaderboardRows(rows),
+
+      pagination: getPaginationMeta(page, limit, total),
     },
-  },
-];
-
-/**
- * Common response projection.
- */
-const buildLeaderboardProjection = (config) => ({
-  _id: 0,
-
-  userId: 1,
-  rank: 1,
-
-  candidate: {
-    name: {
-      $ifNull: ["$candidate.name", "Unknown candidate"],
-    },
-    avatar: {
-      $ifNull: ["$candidate.avatarUrl", null],
-    },
-  },
-
-  exam: {
-    name: "$exam.name",
-    code: "$exam.code",
-    authority: "$exam.authority",
-    post: "$exam.post",
-    state: "$exam.state",
-    examType: "$exam.examType",
-    scope: "$exam.scope",
-  },
-
-  language: 1,
-
-  keyboardLayout: "$coreResult.keystrokes.keyboardLayout",
-
-  score: `$${config.scoreField}`,
-  accuracy: `$${config.accuracyField}`,
-
-  speed: {
-    wpm: "$coreResult.word.correctWpm",
-    cpm: "$coreResult.character.correctCpm",
-    kdph: "$coreResult.keystrokes.alignedKdph",
-  },
-
-  mistakes: {
-    full: "$coreResult.mistakes.fullMistakes",
-    half: "$coreResult.mistakes.halfMistakes",
-    ignored: "$coreResult.mistakes.ignoredMistakes",
-    total: "$coreResult.mistakes.totalMistakes",
-    penalised: "$_penalisedMistakes",
-  },
-
-  achievedAt: "$createdAt",
-});
-
-/**
- * Format response.
- *
- * userId is used internally for highlighting,
- * but is not exposed in the response.
- */
-const formatLeaderboardItem = (item, unit, currentUserId = null) => {
-  const { userId, ...publicItem } = item;
-
-  return {
-    ...publicItem,
-    unit,
-
-    ...(currentUserId
-      ? {
-          isMe: String(userId) === String(currentUserId),
-        }
-      : {}),
-  };
+  });
 };
 
-/**
- * Build common pipeline before pagination.
- */
-const buildBasePipeline = (config, match) => [
-  ...buildRankingStages(config, match),
-  ...buildDetailsStages(),
-  {
-    $project: buildLeaderboardProjection(config),
-  },
-];
+/* -------------------------------------------------------------------------- */
+/*                       Authenticated leaderboard                            */
+/* -------------------------------------------------------------------------- */
 
-/**
- * PUBLIC GLOBAL LEADERBOARD
- *
- * GET /api/v1/leaderboard/rank
- *
- * No authentication required.
- */
-export const getLeaderboard = async (req, res, next) => {
-  try {
-    const options = getLeaderboardConfig(req, res);
+// GET /leaderboard/me
+export const getAuthenticatedLeaderboard = async (req, res) => {
+  const userId = req.user?._id || req.user?.id;
 
-    if (!options) return;
-
-    const { metric, period, config, keyboardLayout } = options;
-
-    const {
-      page: currentPage,
-      limit: pageSize,
-      skip,
-    } = getPagination(req.query, {
-      defaultLimit: 20,
-      maxLimit: 100,
+  if (!userId || !mongoose.isValidObjectId(userId)) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required.",
     });
-
-    const match = buildLeaderboardMatch({
-      config,
-      period,
-      keyboardLayout,
-    });
-
-    const pipeline = [
-      ...buildBasePipeline(config, match),
-
-      {
-        $facet: {
-          leaderboard: [
-            {
-              $skip: skip,
-            },
-            {
-              $limit: pageSize,
-            },
-          ],
-
-          totalCount: [
-            {
-              $count: "total",
-            },
-          ],
-        },
-      },
-    ];
-
-    const [result] = await TypingResult.aggregate(pipeline).allowDiskUse(true);
-
-    const leaderboard = result?.leaderboard || [];
-    const total = result?.totalCount?.[0]?.total || 0;
-
-    return res.status(200).json({
-      success: true,
-      message: "Global leaderboard fetched successfully",
-
-      data: {
-        metric,
-        period,
-        unit: config.unit,
-        keyboardLayout: keyboardLayout || "all",
-
-        pagination: getPaginationMeta(currentPage, pageSize, total),
-
-        leaderboard: leaderboard.map((item) =>
-          formatLeaderboardItem(item, config.unit),
-        ),
-      },
-    });
-  } catch (error) {
-    next(error);
   }
+
+  const config = getLeaderboardConfig(req.query);
+
+  const { page, limit, skip } = getPagination(req.query, {
+    defaultLimit: DEFAULT_LIMIT,
+    maxLimit: MAX_LIMIT,
+  });
+
+  const objectId = new mongoose.Types.ObjectId(userId);
+
+  const rankingStages = buildRankingStages(
+    config,
+    buildLeaderboardMatch(config),
+  );
+
+  const [result] = await TypingResult.aggregate([
+    ...rankingStages,
+
+    {
+      $facet: {
+        data: [
+          {
+            $skip: skip,
+          },
+
+          {
+            $limit: limit,
+          },
+
+          ...buildUserLookupStages(),
+          ...buildProjectionStages(config),
+        ],
+
+        metadata: [
+          {
+            $count: "total",
+          },
+        ],
+      },
+    },
+  ]);
+
+  // Find the user's actual global rank.
+  // Do not move this match before ranking.
+  const [myRank] = await TypingResult.aggregate([
+    ...rankingStages,
+
+    {
+      $match: {
+        _id: objectId,
+      },
+    },
+
+    ...buildUserLookupStages(),
+    ...buildProjectionStages(config),
+  ]);
+
+  const rows = result?.data || [];
+  const total = result?.metadata?.[0]?.total || 0;
+
+  return res.status(200).json({
+    success: true,
+
+    data: {
+      leaderboard: formatLeaderboardRows(rows, objectId),
+
+      myRank: myRank ? formatLeaderboardRows([myRank], objectId)[0] : null,
+
+      pagination: getPaginationMeta(page, limit, total),
+    },
+  });
 };
 
-/**
- * AUTHENTICATED GLOBAL LEADERBOARD
- *
- * GET /api/v1/leaderboard/me
- *
- * Returns:
- * - Logged-in user's actual rank separately.
- * - Normal paginated leaderboard.
- * - isMe: true for the logged-in user's row.
- */
-export const getAuthenticatedLeaderboard = async (req, res, next) => {
-  try {
-    const options = getLeaderboardConfig(req, res);
+/* -------------------------------------------------------------------------- */
+/*                              Current user rank                             */
+/* -------------------------------------------------------------------------- */
 
-    if (!options) return;
+// GET /leaderboard/my-rank
+export const getMyLeaderboardRank = async (req, res) => {
+  const userId = req.user?._id || req.user?.id;
 
-    const { metric, period, config, keyboardLayout } = options;
-
-    const {
-      page: currentPage,
-      limit: pageSize,
-      skip,
-    } = getPagination(req.query, {
-      defaultLimit: 20,
-      maxLimit: 100,
+  if (!userId || !mongoose.isValidObjectId(userId)) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required.",
     });
-
-    const match = buildLeaderboardMatch({
-      config,
-      period,
-      keyboardLayout,
-    });
-
-    const pipeline = [
-      ...buildBasePipeline(config, match),
-
-      {
-        $facet: {
-          leaderboard: [
-            {
-              $skip: skip,
-            },
-            {
-              $limit: pageSize,
-            },
-          ],
-
-          myRank: [
-            {
-              $match: {
-                userId: req.user._id,
-              },
-            },
-            {
-              $limit: 1,
-            },
-          ],
-
-          totalCount: [
-            {
-              $count: "total",
-            },
-          ],
-        },
-      },
-    ];
-
-    const [result] = await TypingResult.aggregate(pipeline).allowDiskUse(true);
-
-    const currentUserId = req.user._id;
-
-    const leaderboard = result?.leaderboard || [];
-    const myRank = result?.myRank?.[0] || null;
-    const total = result?.totalCount?.[0]?.total || 0;
-
-    return res.status(200).json({
-      success: true,
-      message: "Authenticated leaderboard fetched successfully",
-
-      data: {
-        metric,
-        period,
-        unit: config.unit,
-        keyboardLayout: keyboardLayout || "all",
-
-        myRank: myRank
-          ? formatLeaderboardItem(myRank, config.unit, currentUserId)
-          : null,
-
-        pagination: getPaginationMeta(currentPage, pageSize, total),
-
-        leaderboard: leaderboard.map((item) =>
-          formatLeaderboardItem(item, config.unit, currentUserId),
-        ),
-      },
-    });
-  } catch (error) {
-    next(error);
   }
-};
 
-/**
- * AUTHENTICATED USER'S ACTUAL GLOBAL RANK
- *
- * GET /api/v1/leaderboard/my-rank
- *
- * Returns only the logged-in user's best result and rank.
- */
-export const getMyLeaderboardRank = async (req, res, next) => {
-  try {
-    const options = getLeaderboardConfig(req, res);
+  const config = getLeaderboardConfig(req.query);
+  const objectId = new mongoose.Types.ObjectId(userId);
 
-    if (!options) return;
+  const [myRank] = await TypingResult.aggregate([
+    ...buildRankedPipeline(config),
 
-    const { metric, period, config, keyboardLayout } = options;
-
-    const match = buildLeaderboardMatch({
-      config,
-      period,
-      keyboardLayout,
-    });
-
-    const pipeline = [
-      ...buildBasePipeline(config, match),
-
-      {
-        $match: {
-          userId: req.user._id,
-        },
+    {
+      $match: {
+        userId: objectId,
       },
+    },
+  ]);
 
-      {
-        $limit: 1,
-      },
-    ];
+  return res.status(200).json({
+    success: true,
 
-    const [myRank] = await TypingResult.aggregate(pipeline).allowDiskUse(true);
-
-    if (!myRank) {
-      return res.status(200).json({
-        success: true,
-        message: "No eligible leaderboard result found",
-        data: null,
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "Your leaderboard rank fetched successfully",
-
-      data: {
-        ...formatLeaderboardItem(myRank, config.unit, req.user._id),
-        metric,
-        period,
-        keyboardLayout: keyboardLayout || "all",
-      },
-    });
-  } catch (error) {
-    next(error);
-  }
+    data: {
+      myRank: myRank ? formatLeaderboardRows([myRank], objectId)[0] : null,
+    },
+  });
 };

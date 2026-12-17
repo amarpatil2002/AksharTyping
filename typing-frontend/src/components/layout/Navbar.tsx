@@ -20,6 +20,7 @@ import {
   LogOut,
   Menu,
   Trophy,
+  TrophyIcon,
   Type,
   X,
 } from "lucide-react";
@@ -61,18 +62,9 @@ type PracticeMenuItem = {
 // --------------------------------------------------
 
 const mainNavigation: NavigationItem[] = [
-  {
-    label: "Typing Exams",
-    compactLabel: "Exams",
-    to: ROUTES.typingExams,
-    icon: GraduationCap,
-  },
-  {
-    label: "Exam Guide",
-    compactLabel: "Guide",
-    to: ROUTES.examGuide,
-    icon: BookOpen,
-  },
+  { label: "Exams", to: ROUTES.typingExams, icon: GraduationCap },
+  { label: "Guide", to: ROUTES.examGuide, icon: BookOpen },
+  { label: "Leaderboard", to: ROUTES.leaderboard, icon: TrophyIcon },
 ];
 
 const MODE_MENU_ICON: Record<PracticeMode, typeof House> = {
@@ -85,7 +77,7 @@ const MODE_MENU_ICON: Record<PracticeMode, typeof House> = {
 
 const practiceMenu: PracticeMenuItem[] = [
   {
-    label: "All Languages Hub",
+    label: "All Languages",
     compactLabel: "All Languages",
     description: `Browse all ${LANGUAGES.length} supported languages, scripts & layouts`,
     to: ROUTES.practice,
@@ -105,14 +97,14 @@ const practiceMenu: PracticeMenuItem[] = [
     icon: MODE_MENU_ICON[mode],
   })),
   {
-    label: "Keyboard & Finger Map",
-    compactLabel: "Key & Finger Map",
+    label: "Finger Map",
+    compactLabel: "Finger Map",
     description: "Inspect InScript, Remington, Tamil99, Nudi and finger zones",
     to: practiceTabUrl("keymap"),
     icon: LayoutGrid,
   },
   {
-    label: "Results & History",
+    label: "History",
     compactLabel: "History",
     description: "Your WPM, KDPH and accuracy, saved on this device",
     to: practiceTabUrl("history"),
@@ -219,9 +211,9 @@ export function Navbar() {
   }
 
   const baseLinkClass = [
-    "group relative inline-flex items-center gap-2 rounded-lg px-3 py-2.5",
+    "group relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2.5",
     "text-sm font-semibold transition-all duration-200",
-    "after:absolute after:inset-x-3 after:bottom-0.5 after:h-0.5 after:origin-left after:rounded-full after:bg-indigo-600 after:transition-transform after:duration-300",
+    "after:absolute after:inset-x-2.5 after:bottom-0.5 after:h-0.5 after:origin-left after:rounded-full after:bg-indigo-600 after:transition-transform after:duration-300",
   ].join(" ");
 
   const activeLinkClass = "bg-indigo-50 text-indigo-700 after:scale-x-100";
@@ -248,12 +240,12 @@ export function Navbar() {
             : "border-slate-200/70 bg-white"
         }`}
       >
-        <div className="mx-auto flex h-[68px] max-w-7xl items-center justify-between gap-3 pl-1 pr-4 xl:px-8">
+        <div className="mx-auto flex h-[68px] max-w-7xl items-center justify-between gap-3 pl-1 pr-4 xl:px-6 2xl:px-8">
           {/* Brand Logo: right side below xl, left side on xl+ */}
           <Link
             to={firstItem.to as string}
             onClick={closeMenus}
-            className="group/brand order-last ml-auto flex shrink-0 items-center gap-2 sm:gap-2.5 xl:order-first xl:ml-0"
+            className="group/brand order-last ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap sm:gap-2.5 xl:order-first xl:ml-0"
           >
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-md shadow-indigo-600/30 transition-transform duration-300 group-hover/brand:-rotate-6 group-hover/brand:scale-105 sm:h-10 sm:w-10">
               <Keyboard className="h-5 w-5 sm:h-6 sm:w-6" />
@@ -269,7 +261,7 @@ export function Navbar() {
           ======================================== */}
           <nav
             aria-label="Main"
-            className="ml-5 hidden items-center gap-1 xl:flex"
+            className="ml-2 hidden items-center gap-1 xl:flex 2xl:ml-5"
           >
             {isLoading ? (
               <span className="h-9 w-24 animate-pulse rounded-lg bg-slate-100" />
@@ -300,7 +292,7 @@ export function Navbar() {
                 }`}
               >
                 <Keyboard className="h-4 w-4" />
-                <span>Typing Practice</span>
+                <span>Practice</span>
                 <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-bold text-emerald-800">
                   Free
                 </span>
@@ -316,7 +308,7 @@ export function Navbar() {
                   <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl shadow-indigo-950/10">
                     <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-4 py-2.5">
                       <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                        Free Browser Practice · No Login Needed
+                        Free Practice · No Login
                       </span>
                       <span className="text-xs font-semibold text-indigo-600">
                         {LANGUAGES.length} Languages
@@ -360,7 +352,7 @@ export function Navbar() {
                         onClick={closeMenus}
                         className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:text-indigo-800"
                       >
-                        Choose Indian language or stage
+                        Choose language or stage
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Link>
                     </div>
@@ -376,7 +368,7 @@ export function Navbar() {
                     key={item.label}
                     aria-disabled="true"
                     title="This section is not available yet"
-                    className="cursor-not-allowed rounded-lg px-3 py-2.5 text-sm font-semibold text-slate-400"
+                    className="cursor-not-allowed whitespace-nowrap rounded-lg px-2.5 py-2.5 text-sm font-semibold text-slate-400"
                   >
                     {item.label}
                   </span>
@@ -400,13 +392,13 @@ export function Navbar() {
           {/* ========================================
               DESKTOP RIGHT SECTION (xl+)
           ======================================== */}
-          <div className="ml-auto hidden items-center gap-3 xl:flex">
+          <div className="ml-auto hidden shrink-0 items-center gap-2 whitespace-nowrap xl:flex">
             {!isAuthenticated && !isLoading && (
               <>
                 <Link
                   to={ROUTES.login}
                   state={fromState}
-                  className="rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                  className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
                 >
                   Log In
                 </Link>
@@ -414,9 +406,9 @@ export function Navbar() {
                 <Link
                   to={ROUTES.register}
                   state={fromState}
-                  className="group inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-indigo-600/25 transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-indigo-600/30"
+                  className="group inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-indigo-700 px-4 py-2.5 text-sm font-bold text-white shadow-md shadow-indigo-600/25 transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-indigo-600/30"
                 >
-                  Register Free
+                  Sign Up
                   <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                 </Link>
               </>
@@ -445,7 +437,7 @@ export function Navbar() {
                     type="button"
                     onClick={() => setAccountOpen((open) => !open)}
                     aria-expanded={accountOpen}
-                    className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 transition hover:border-indigo-200 hover:bg-indigo-50/50"
+                    className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 py-1.5 transition hover:border-indigo-200 hover:bg-indigo-50/50"
                   >
                     {user.avatarUrl ? (
                       <img
@@ -459,13 +451,13 @@ export function Navbar() {
                       </span>
                     )}
 
-                    <span className="max-w-[120px] text-left">
+                    <span className="max-w-[110px] text-left">
                       <span className="block truncate text-sm font-bold text-slate-900">
                         {user.name}
                       </span>
 
                       <span className="block text-xs text-slate-500">
-                        {user.role === "admin" ? "Administrator" : "Student"}
+                        {user.role === "admin" ? "Admin" : "Student"}
                       </span>
                     </span>
 
@@ -518,7 +510,7 @@ export function Navbar() {
                             onClick={closeMenus}
                             icon={<Keyboard className="h-4 w-4" />}
                           >
-                            Typing Practice
+                            Practice
                           </AccountLink>
 
                           <AccountLink
@@ -526,7 +518,7 @@ export function Navbar() {
                             onClick={closeMenus}
                             icon={<Trophy className="h-4 w-4" />}
                           >
-                            My Results
+                            Results
                           </AccountLink>
                         </div>
 

@@ -6,11 +6,9 @@ import * as controller from "./dashboard.controller.js";
 const router = Router();
 const handle = asyncHandler;
 
-router.use(verifyToken);
-
-router.get("/dashboard", handle(controller.getDashboard));
-router.get("/history", handle(controller.getHistory));
-router.get("/results", handle(controller.listResults));
-router.get("/results/:id", handle(controller.getResultDetail));
+router.get("/dashboard", verifyToken, handle(controller.getDashboard));
+router.get("/history", verifyToken, handle(controller.getHistory));
+router.get("/results", verifyToken, handle(controller.listResults));
+router.get("/results/:id", verifyToken, handle(controller.getResultDetail));
 
 export default router;

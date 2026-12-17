@@ -14,7 +14,6 @@ import { useAuth } from "../context/useAuth";
 import { getZodFieldErrors, loginSchema } from "../validation/auth.validation";
 import { parseApiError } from "../../../utils/apiError";
 import { notify } from "../../../utils/notify";
-import { getRedirectTarget } from "../../../components/routing/SafeRedirect";
 import { toastAuthSuccess } from "../utils/authFeedback";
 
 export function LoginPage() {
@@ -27,8 +26,6 @@ export function LoginPage() {
   const [loading, setLoading] = useState(false);
 
   const state = location.state as { from?: string; message?: string } | null;
-  // Same rule as PublicRoute: router state first, then ?redirect= in the URL.
-  const from = getRedirectTarget(location);
   // Keep the return page when the user moves to register / forgot password.
   const keepFrom = state?.from ? { from: state.from } : undefined;
 
@@ -49,7 +46,7 @@ export function LoginPage() {
     try {
       const response: unknown = await login(validation.data);
       toastAuthSuccess(response);
-      navigate(from, { replace: true });
+      navigate(ROUTES.typingExams, { replace: true });
     } catch (requestError) {
       const parsed = parseApiError(requestError);
 

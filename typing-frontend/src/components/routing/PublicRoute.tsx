@@ -1,24 +1,21 @@
-import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { Navigate, Outlet } from "react-router-dom";
 
 import { useAuth } from "../../features/auth/context/useAuth";
 import { RouteLoading } from "./RouteLoading";
-import { getRedirectTarget } from "./SafeRedirect";
+import { ROUTES } from "../../app/config/routes";
 
 /**
  * GUEST-ONLY pages (login, register, forgot-password...).
- * Logged-in users are sent back to where they came from (router state or
- * ?redirect= in the URL), not blindly to the dashboard.
+ * Logged-in users are sent to the typing exams page.
  */
 export function PublicRoute() {
   const { status } = useAuth();
-  const location = useLocation();
-
   if (status === "loading") {
     return <RouteLoading fullScreen />;
   }
 
   if (status === "authenticated") {
-    return <Navigate to={getRedirectTarget(location)} replace />;
+    return <Navigate to={ROUTES.typingExams} replace />;
   }
 
   return <Outlet />;

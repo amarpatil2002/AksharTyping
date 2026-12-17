@@ -30,7 +30,7 @@ router.get("/rank", leaderboardLimiter, handle(getLeaderboard));
 
 // 2. Authenticated leaderboard with highlighted user
 router.get(
-  "/me",
+  "/auth-rank",
   verifyToken,
   leaderboardLimiter,
   handle(getAuthenticatedLeaderboard),

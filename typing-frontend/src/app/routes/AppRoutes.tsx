@@ -97,6 +97,11 @@ const PricingPage = lazyNamed(
   "PricingPage",
 );
 
+const LeaderboardPage = lazyNamed(
+  () => import("../../features/leaderboard/pages/LeaderboardPage"),
+  "LeaderboardPage",
+);
+
 const NotFoundPage = lazyNamed(
   () => import("../../pages/NotFoundPage"),
   "NotFoundPage",
@@ -114,6 +119,7 @@ function preloadTypingPages() {
   void import("../../features/typing-exam/pages/TypingResultAnalyticsPage");
   void import("../../features/exam-guide/pages/ExamGuide");
   void import("../../features/pricing/pages/PricingPage");
+  void import("../../features/leaderboard/pages/LeaderboardPage");
   // free typing practice
   void import("../../features/typing-practice/pages/PracticePage");
   void import("../../features/typing-practice/pages/PracticeWorkspacePage");
@@ -206,6 +212,7 @@ export function AppRoutes() {
             {/* ---- info pages (guest + logged-in) ---- */}
             <Route path={ROUTES.examGuide} element={<ExamGuidePage />} />
             <Route path={ROUTES.pricing} element={<PricingPage />} />
+            <Route path={ROUTES.leaderboard} element={<LeaderboardPage />} />
 
             {/* ---- 1c. LOGGED-IN ONLY (profile + dashboard pages) ---- */}
             <Route element={<ProtectedRoute />}>

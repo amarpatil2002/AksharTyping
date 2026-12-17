@@ -39,6 +39,7 @@ export function ContentTransition({
 }) {
   return (
     <Fade
+      key={transitionKey}
       transitionKey={transitionKey}
       scrollTop={scrollTop}
       className={className}

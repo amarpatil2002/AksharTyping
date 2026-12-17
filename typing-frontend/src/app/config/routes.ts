@@ -6,6 +6,7 @@ export const ROUTES = Object.freeze({
   home: "/",
   examGuide: "/exam-guide",
   pricing: "/pricing",
+  leaderboard: "/leaderboard",
 
   // ==========================================
   // PROFILE ROUTES
